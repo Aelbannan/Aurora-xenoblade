@@ -360,6 +360,13 @@ GameController* get_controller_for_player(uint32_t player) noexcept {
   return nullptr;
 }
 
+GameController* get_controller(SDL_JoystickID instance) noexcept {
+  if (auto it = g_GameControllers.find(static_cast<Uint32>(instance)); it != g_GameControllers.end()) {
+    return &it->second;
+  }
+  return nullptr;
+}
+
 Sint32 get_instance_for_player(uint32_t player) noexcept {
   for (const auto& [which, controller] : g_GameControllers) {
     if (player_index(which) == player) {
@@ -368,6 +375,125 @@ Sint32 get_instance_for_player(uint32_t player) noexcept {
   }
 
   return {};
+}
+
+bool controller_connected(SDL_JoystickID instance) noexcept {
+  return get_controller(instance) != nullptr;
+}
+
+std::vector<SDL_JoystickID> controller_instances() noexcept {
+  std::vector<SDL_JoystickID> instances;
+  instances.reserve(g_GameControllers.size());
+  for (const auto& [which, _] : g_GameControllers) {
+    instances.push_back(static_cast<SDL_JoystickID>(which));
+  }
+  return instances;
+}
+
+std::string controller_guid(SDL_JoystickID instance) noexcept {
+  const auto* controller = get_controller(instance);
+  if (controller == nullptr || controller->m_controller == nullptr) {
+    return {};
+  }
+  char guid[33] = {};
+  SDL_GUIDToString(SDL_GetGamepadGUIDForID(SDL_GetGamepadID(controller->m_controller)), guid, sizeof(guid));
+  return {guid};
+}
+
+std::string controller_serial(SDL_JoystickID instance) noexcept {
+  const auto* controller = get_controller(instance);
+  if (controller == nullptr || controller->m_controller == nullptr) {
+    return {};
+  }
+  return normalize_serial(SDL_GetGamepadSerial(controller->m_controller));
+}
+
+namespace {
+float normalize_axis(const Sint16 value) noexcept {
+  if (value >= 0) {
+    return static_cast<float>(value) / 32767.0f;
+  }
+  return static_cast<float>(value) / 32768.0f;
+}
+
+float apply_deadzone(const float value, const float deadzone) noexcept {
+  const float absValue = value < 0.0f ? -value : value;
+  if (absValue < deadzone) {
+    return 0.0f;
+  }
+  const float sign = value < 0.0f ? -1.0f : 1.0f;
+  return sign * ((absValue - deadzone) / (1.0f - deadzone));
+}
+
+// Classic GC face/dpad/shoulder bits; intentionally ignores extended PAD_BUTTON_* (u32-only).
+constexpr std::array<std::pair<SDL_GamepadButton, uint16_t>, 11> kNormalizedButtonMap{{
+    {SDL_GAMEPAD_BUTTON_SOUTH, PAD_BUTTON_A},
+    {SDL_GAMEPAD_BUTTON_EAST, PAD_BUTTON_B},
+    {SDL_GAMEPAD_BUTTON_WEST, PAD_BUTTON_X},
+    {SDL_GAMEPAD_BUTTON_NORTH, PAD_BUTTON_Y},
+    {SDL_GAMEPAD_BUTTON_START, PAD_BUTTON_START},
+    {SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, PAD_TRIGGER_Z},
+    {SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, PAD_TRIGGER_L},
+    {SDL_GAMEPAD_BUTTON_DPAD_UP, PAD_BUTTON_UP},
+    {SDL_GAMEPAD_BUTTON_DPAD_DOWN, PAD_BUTTON_DOWN},
+    {SDL_GAMEPAD_BUTTON_DPAD_LEFT, PAD_BUTTON_LEFT},
+    {SDL_GAMEPAD_BUTTON_DPAD_RIGHT, PAD_BUTTON_RIGHT},
+}};
+} // namespace
+
+bool read_controller(SDL_JoystickID instance, NormalizedControllerState* out) noexcept {
+  if (out == nullptr) {
+    return false;
+  }
+  *out = {};
+  const auto* controller = get_controller(instance);
+  if (controller == nullptr || controller->m_controller == nullptr) {
+    return false;
+  }
+
+  out->connected = true;
+  auto* pad = controller->m_controller;
+
+  // Prefer per-controller mappings when Aurora has loaded them; else default layout.
+  if (controller->m_mappingLoaded) {
+    for (const auto& mapping : controller->m_buttonMapping) {
+      if (mapping.nativeButton == PAD_NATIVE_BUTTON_INVALID) {
+        continue;
+      }
+      if (SDL_GetGamepadButton(pad, static_cast<SDL_GamepadButton>(mapping.nativeButton))) {
+        out->buttons = static_cast<uint16_t>(out->buttons | (mapping.padButton & 0xFFFFu));
+      }
+    }
+  } else {
+    for (const auto& [native, padButton] : kNormalizedButtonMap) {
+      if (SDL_GetGamepadButton(pad, native)) {
+        out->buttons = static_cast<uint16_t>(out->buttons | padButton);
+      }
+    }
+  }
+
+  constexpr float kStickDeadzone = 8000.0f / 32767.0f;
+  constexpr float kTriggerClick = 31150.0f / 32767.0f;
+
+  out->leftStickX = apply_deadzone(normalize_axis(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX)), kStickDeadzone);
+  // SDL Y is inverted relative to GameCube stick convention.
+  out->leftStickY = apply_deadzone(-normalize_axis(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY)), kStickDeadzone);
+  out->rightStickX = apply_deadzone(normalize_axis(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTX)), kStickDeadzone);
+  out->rightStickY = apply_deadzone(-normalize_axis(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTY)), kStickDeadzone);
+
+  out->leftTrigger = std::clamp(normalize_axis(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER)), 0.0f, 1.0f);
+  out->rightTrigger = std::clamp(normalize_axis(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER)), 0.0f, 1.0f);
+
+  if (controller->m_deadZones.emulateTriggers) {
+    if (out->leftTrigger > kTriggerClick) {
+      out->buttons = static_cast<uint16_t>(out->buttons | PAD_TRIGGER_L);
+    }
+    if (out->rightTrigger > kTriggerClick) {
+      out->buttons = static_cast<uint16_t>(out->buttons | PAD_TRIGGER_R);
+    }
+  }
+
+  return true;
 }
 
 SDL_JoystickID add_controller(SDL_JoystickID which) noexcept {

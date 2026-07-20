@@ -1,6 +1,10 @@
 #pragma once
 
+#include <array>
+#include <cstdint>
 #include <string>
+#include <vector>
+
 #include "dolphin/pad.h" // For PADDeaZones and PADButtonMapping
 #include "SDL3/SDL_gamepad.h"
 #include "SDL3/SDL_keyboard.h"
@@ -12,6 +16,19 @@
 
 namespace aurora::input {
 extern Module Log;
+
+// Normalized, PAD-bit-compatible state for co-op / multi-player consumers.
+// Reads Aurora-owned SDL_Gamepad handles — callers must not SDL_OpenGamepad.
+struct NormalizedControllerState {
+  bool connected = false;
+  float leftStickX = 0.0f;
+  float leftStickY = 0.0f;
+  float rightStickX = 0.0f;
+  float rightStickY = 0.0f;
+  float leftTrigger = 0.0f;
+  float rightTrigger = 0.0f;
+  uint16_t buttons = 0; // classic PAD_* bits (A/B/X/Y/Start/D-pad/L/R/Z)
+};
 
 struct GameController {
   SDL_Gamepad* m_controller = nullptr;
@@ -45,14 +62,20 @@ struct GameController {
 };
 
 GameController* get_controller_for_player(uint32_t player) noexcept;
+GameController* get_controller(SDL_JoystickID instance) noexcept;
 Sint32 get_instance_for_player(uint32_t player) noexcept;
 SDL_JoystickID add_controller(SDL_JoystickID which) noexcept;
 void remove_controller(Uint32 instance) noexcept;
 Sint32 player_index(Uint32 instance) noexcept;
 void set_player_index(Uint32 instance, Sint32 index) noexcept;
 std::string controller_name(Uint32 instance) noexcept;
+std::string controller_guid(SDL_JoystickID instance) noexcept;
+std::string controller_serial(SDL_JoystickID instance) noexcept;
 bool is_gamecube(Uint32 instance) noexcept;
 bool controller_has_rumble(Uint32 instance) noexcept;
+bool controller_connected(SDL_JoystickID instance) noexcept;
+bool read_controller(SDL_JoystickID instance, NormalizedControllerState* out) noexcept;
+std::vector<SDL_JoystickID> controller_instances() noexcept;
 void controller_rumble(uint32_t instance, uint16_t low_freq_intensity, uint16_t high_freq_intensity,
                        uint16_t duration_ms) noexcept;
 void get_device_rumble_intensity(uint16_t* low_freq_intensity, uint16_t* high_freq_intensity) noexcept;

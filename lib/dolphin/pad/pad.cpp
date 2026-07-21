@@ -31,6 +31,7 @@ std::array<PADButtonMapping, PAD_BUTTON_COUNT> g_defaultButtonsStandard{{
 
 std::array<PADStatus, PAD_CHANMAX> g_virtualPadStatus{};
 std::array<bool, PAD_CHANMAX> g_virtualPadActive{};
+PADStatus g_lastReadStatus[PAD_CHANMAX]{};
 
 std::array<PADButtonMapping, PAD_BUTTON_COUNT> g_defaultButtonsXBox360{{
     {SDL_GAMEPAD_BUTTON_SOUTH, PAD_BUTTON_A},
@@ -909,7 +910,15 @@ u32 PADRead(PADStatus* status) {
       }
     }
   }
+  memcpy(g_lastReadStatus, status, sizeof(PADStatus) * PAD_CHANMAX);
   return rumbleSupport;
+}
+
+const PADStatus* PADGetLastReadStatus(const u32 port) {
+  if (port >= PAD_CHANMAX) {
+    return nullptr;
+  }
+  return &g_lastReadStatus[port];
 }
 
 void PADSetVirtualStatus(const u32 port, const PADStatus* virtualStatus) {

@@ -17,19 +17,6 @@
 namespace aurora::input {
 extern Module Log;
 
-// Normalized, PAD-bit-compatible state for co-op / multi-player consumers.
-// Reads Aurora-owned SDL_Gamepad handles — callers must not SDL_OpenGamepad.
-struct NormalizedControllerState {
-  bool connected = false;
-  float leftStickX = 0.0f;
-  float leftStickY = 0.0f;
-  float rightStickX = 0.0f;
-  float rightStickY = 0.0f;
-  float leftTrigger = 0.0f;
-  float rightTrigger = 0.0f;
-  uint16_t buttons = 0; // classic PAD_* bits (A/B/X/Y/Start/D-pad/L/R/Z)
-};
-
 struct GameController {
   SDL_Gamepad* m_controller = nullptr;
   bool m_isGameCube = false;
@@ -74,7 +61,6 @@ std::string controller_serial(SDL_JoystickID instance) noexcept;
 bool is_gamecube(Uint32 instance) noexcept;
 bool controller_has_rumble(Uint32 instance) noexcept;
 bool controller_connected(SDL_JoystickID instance) noexcept;
-bool read_controller(SDL_JoystickID instance, NormalizedControllerState* out) noexcept;
 std::vector<SDL_JoystickID> controller_instances() noexcept;
 void controller_rumble(uint32_t instance, uint16_t low_freq_intensity, uint16_t high_freq_intensity,
                        uint16_t duration_ms) noexcept;

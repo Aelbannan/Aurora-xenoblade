@@ -14,7 +14,11 @@
 #define PAD_CHAN1 1
 #define PAD_CHAN2 2
 #define PAD_CHAN3 3
-#define PAD_CHANMAX 4
+#define PAD_CHAN4 4
+#define PAD_CHAN5 5
+#define PAD_CHAN6 6
+#define PAD_CHAN7 7
+#define PAD_CHANMAX 8
 
 #define PAD_MOTOR_STOP 0
 #define PAD_MOTOR_RUMBLE 1
@@ -25,7 +29,7 @@
 #define PAD_ERR_NOT_READY -2
 #define PAD_ERR_TRANSFER -3
 
-#define PAD_MAX_CONTROLLERS 4
+#define PAD_MAX_CONTROLLERS 8
 
 #define PAD_BUTTON_LEFT 0x0001
 #define PAD_BUTTON_RIGHT 0x0002
@@ -79,6 +83,10 @@
 #define PAD_CHAN1_BIT 0x40000000
 #define PAD_CHAN2_BIT 0x20000000
 #define PAD_CHAN3_BIT 0x10000000
+#define PAD_CHAN4_BIT 0x08000000
+#define PAD_CHAN5_BIT 0x04000000
+#define PAD_CHAN6_BIT 0x02000000
+#define PAD_CHAN7_BIT 0x01000000
 
 #define PADButtonDown(buttonLast, button) (((buttonLast) ^ (button)) & (button))
 #define PADButtonUp(buttonLast, button) (((buttonLast) ^ (button)) & (buttonLast))
@@ -119,6 +127,7 @@ struct SDL_Gamepad;
 
 BOOL PADInit();
 u32 PADRead(PADStatus* status);
+const PADStatus* PADGetLastReadStatus(u32 port);
 BOOL PADReset(u32 mask);
 BOOL PADRecalibrate(u32 mask);
 void PADClamp(PADStatus* status);

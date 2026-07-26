@@ -173,11 +173,14 @@ private:
 
 namespace aurora::gfx {
 inline constexpr bool UseTextureBuffer = true;
-inline constexpr uint64_t UniformBufferSize = 25165824;  // 24mb
-inline constexpr uint64_t VertexBufferSize = 5242880;    // 5mb
-inline constexpr uint64_t IndexBufferSize = 1048576;     // 1mb
-inline constexpr uint64_t StorageBufferSize = 8388608;   // 8mb
-inline constexpr uint64_t TextureUploadSize = 25165824;  // 24mb
+// These buffers are shared by every world view rendered in a frame.  Co-op can
+// render up to eight views, so leave substantial headroom over the vanilla
+// single-view sizes.
+inline constexpr uint64_t UniformBufferSize = 192ull * 1024 * 1024;  // 192 MiB
+inline constexpr uint64_t VertexBufferSize = 64ull * 1024 * 1024;     // 64 MiB
+inline constexpr uint64_t IndexBufferSize = 32ull * 1024 * 1024;      // 32 MiB (32x)
+inline constexpr uint64_t StorageBufferSize = 64ull * 1024 * 1024;    // 64 MiB
+inline constexpr uint64_t TextureUploadSize = 192ull * 1024 * 1024;   // 192 MiB
 
 extern AuroraStats g_stats;
 extern uint32_t g_drawCallCount;

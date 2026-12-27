@@ -3,6 +3,8 @@
 #include "../gfx/pipeline_cache.hpp"
 #include "gx.hpp"
 
+#include <optional>
+
 namespace aurora::gx {
 struct DrawData {
   gfx::PipelineRef pipeline;
@@ -41,6 +43,10 @@ struct PipelineOptions {
   bool alphaUpdate = false;
   bool depthUpdate = false;
 };
+
+// `config` with these AuroraLightOption flags in place of its own. Nothing if it does not light a model: scenery has
+// lit channels too, but not this combination, and is never drawn with options.
+std::optional<PipelineConfig> with_light_options(const PipelineConfig& config, u8 options);
 
 gfx::CompiledPipeline create_pipeline(const PipelineConfig& config, const gfx::RenderTargetLayout& layout);
 void render(const DrawData& data, const wgpu::RenderPassEncoder& pass);

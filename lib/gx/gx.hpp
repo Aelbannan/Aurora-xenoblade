@@ -415,6 +415,7 @@ struct GXState {
 
   // Cache state
   bool drawsBlocking = false;
+  u8 lightOptions = 0; // AuroraLightOption flags
   std::array<gfx::TextureBind, MaxTextures> textures;
   u16 lastVtxSize = 0;
   GXVtxFmt lastVtxFmt = GX_MAX_VTXFMT;
@@ -504,7 +505,10 @@ struct ShaderConfig {
   u8 vtxStride = 0;
   u8 lineMode : 2 = 0; // 1 = GX_LINES, 2 = GX_LINESTRIP, 3 = GX_POINTS
   u8 fogRangeEnabled : 1 = false;
-  u8 pad1 : 5 = 0;
+  // Only set when a color channel has lighting enabled
+  u8 pixelLighting : 1 = false;
+  u8 softHighlights : 1 = false;
+  u8 pad1 : 3 = 0;
   u8 pad2 = 0;
   std::array<AttrConfig, MaxVtxAttr> attrs;
   std::array<TevSwap, MaxTevSwap> tevSwapTable;

@@ -724,6 +724,12 @@ void handle_aurora(ByteReader& reader) noexcept {
       g_gxState.drawsBlocking = blocking;
       g_gxState.dirty |= DirtyPipeline;
     }
+  } else if (subCmd == GX_AURORA_SET_LIGHT_OPTIONS) {
+    const u8 options = reader.read<u8>();
+    if (g_gxState.lightOptions != options) {
+      g_gxState.lightOptions = options;
+      g_gxState.dirty |= DirtyPipeline;
+    }
   } else if (subCmd == GX_AURORA_LOAD_COPY_SRC) {
     const s32 left = reader.read<s32>();
     const s32 top = reader.read<s32>();

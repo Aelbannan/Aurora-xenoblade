@@ -111,6 +111,9 @@ extern "C" {
 /** Sets whether subsequent draws wait for pipeline compilation. Followed by a u8 boolean. */
 #define GX_AURORA_SET_DRAWS_BLOCKING 0x0042
 
+/** Sets how subsequent draws are lit. Followed by a u8 of AuroraLightOption flags. */
+#define GX_AURORA_SET_LIGHT_OPTIONS 0x0043
+
 /**
  * Asynchronous readback of EFB points.
  *
@@ -201,6 +204,25 @@ void AuroraGXSync(void);
  * Defaults to false ("async pipelines"). Applies to all future draws.
  */
 void AuroraSetDrawsBlocking(bool blocking);
+
+/** Deviations from the lighting of the hardware. They only change draws with GX lighting. */
+typedef enum _AuroraLightOption {
+  /** Evaluate the color channels per pixel instead of per vertex. */
+  AURORA_LIGHT_PER_PIXEL = 1 << 0,
+  /** Where a TEV stage scales up the light, roll bright colors off towards 1 instead of clamping each component. */
+  AURORA_LIGHT_SOFT_HIGHLIGHTS = 1 << 1,
+} AuroraLightOption;
+
+/**
+ * Sets the AuroraLightOption flags for all future draws. Defaults to 0, which matches the hardware.
+ */
+void AuroraSetLightOptions(u8 options);
+
+/**
+ * Tells which AuroraLightOption flags draws of models are going to use. In the background, compiles pipelines with them
+ * for all known pipelines that light a model, so that they are ready before their first draw. 0 compiles nothing.
+ */
+void AuroraPrecompileLightOptions(u8 options);
 
 /**
  * Sets the actual render viewport in native framebuffer coordinates.

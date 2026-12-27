@@ -6,6 +6,7 @@
 #include "gx.hpp"
 #include "../../window.hpp"
 
+#include "../../gfx/pipeline_cache.hpp"
 #include "../../gfx/readback/readback.hpp"
 #include "../../gx/fifo.hpp"
 #include "../../gx/readback.hpp"
@@ -55,6 +56,13 @@ void AuroraSetDrawsBlocking(bool blocking) {
   GX_WRITE_AURORA(GX_AURORA_SET_DRAWS_BLOCKING);
   GX_WRITE_U8(blocking);
 }
+
+void AuroraSetLightOptions(u8 options) {
+  GX_WRITE_AURORA(GX_AURORA_SET_LIGHT_OPTIONS);
+  GX_WRITE_U8(options);
+}
+
+void AuroraPrecompileLightOptions(u8 options) { aurora::gfx::set_precompiled_light_options(options); }
 
 void GXSetViewportRender(f32 left, f32 top, f32 wd, f32 ht, f32 nearz, f32 farz) {
   GX_WRITE_AURORA(GX_AURORA_LOAD_VIEWPORT_RENDER);

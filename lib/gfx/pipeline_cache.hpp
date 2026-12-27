@@ -36,6 +36,8 @@ void shutdown_pipeline_cache();
 void begin_pipeline_frame();
 void end_pipeline_frame();
 void rebuild_pipeline_cache();
+// AuroraLightOption flags. Any thread; takes effect with the next frame.
+void set_precompiled_light_options(uint8_t options);
 
 PipelineRef find_pipeline(const gx::PipelineConfig& config, const RenderTargetLayout& layout, bool blocking = false);
 PipelineRef find_pipeline(const clear::PipelineConfig& config, const RenderTargetLayout& layout, bool blocking = false);

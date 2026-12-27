@@ -15,6 +15,7 @@
 #include <absl/container/flat_hash_map.h>
 #include <tracy/Tracy.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <bit>
 #include <cfloat>
@@ -464,6 +465,11 @@ void populate_pipeline_config(PipelineConfig& config, GXPrimitive primitive, GXV
           .matSrc = cc.matSrc,
       };
     }
+  }
+  if (g_gxState.lightOptions != 0 && config.shaderConfig.lineMode == 0 &&
+      std::ranges::any_of(config.shaderConfig.colorChannels, &ColorChannelConfig::lightingEnabled)) {
+    config.shaderConfig.pixelLighting = (g_gxState.lightOptions & AURORA_LIGHT_PER_PIXEL) != 0;
+    config.shaderConfig.softHighlights = (g_gxState.lightOptions & AURORA_LIGHT_SOFT_HIGHLIGHTS) != 0;
   }
   for (u8 i = 0; i < g_gxState.numTexGens; ++i) {
     config.shaderConfig.tcgs[i] = g_gxState.tcgs[i];

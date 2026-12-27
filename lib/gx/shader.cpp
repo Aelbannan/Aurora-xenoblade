@@ -404,8 +404,11 @@ std::string tev_op(GXTevOp op, std::string_view bias, std::string_view scale, st
 }
 
 std::string tev_color_op(GXTevOp op, std::string_view bias, std::string_view scale, bool clamp, std::string_view a,
-                         std::string_view b, std::string_view c, std::string_view d) {
+                         std::string_view b, std::string_view c, std::string_view d, bool softHighlights) {
   std::string expr = tev_op(op, bias, scale, a, b, c, d, "vec3(0)"sv);
+  if (softHighlights) {
+    return fmt::format("soft_highlights({})", expr);
+  }
   return clamp ? fmt::format("clamp({}, vec3f(0.0), vec3f(1.0))", expr)
                : fmt::format("clamp({}, vec3f(-4.0), vec3f(4.0))", expr);
 }
@@ -414,6 +417,19 @@ std::string tev_alpha_op(GXTevOp op, std::string_view bias, std::string_view sca
                          std::string_view b, std::string_view c, std::string_view d) {
   std::string expr = tev_op(op, bias, scale, a, b, c, d, "0.0"sv);
   return clamp ? fmt::format("clamp({}, 0.0, 1.0)", expr) : fmt::format("clamp({}, -4.0, 4.0)", expr);
+}
+
+// Whether a stage multiplies the color of a lit channel, and can get brighter than 1 by that.
+bool scales_up_light(const ShaderConfig& config, const TevStage& stage) {
+  const auto usesLight = [&](GXTevColorArg arg) {
+    return arg == GX_CC_RASC && (stage.channelId == GX_COLOR0A0 || stage.channelId == GX_COLOR1A1 ||
+                                 stage.channelId == GX_COLOR0 || stage.channelId == GX_COLOR1) &&
+           config.colorChannels[color_channel(stage.channelId)].lightingEnabled;
+  };
+  return stage.colorOp.clamp && stage.colorOp.op == GX_TEV_ADD &&
+         (stage.colorOp.scale == GX_CS_SCALE_2 || stage.colorOp.scale == GX_CS_SCALE_4) &&
+         (usesLight(stage.colorPass.a) || usesLight(stage.colorPass.b) || usesLight(stage.colorPass.c) ||
+          usesLight(stage.colorPass.d));
 }
 
 std::string_view tev_bias(GXTevBias bias) {
@@ -776,21 +792,29 @@ constexpr std::string_view nbt_slice_local(NbtSlice slice) noexcept {
 
 constexpr bool is_emboss_texgen(GXTexGenType type) noexcept { return type >= GX_TG_BUMP0 && type <= GX_TG_BUMP7; }
 
-auto lighting_func(const ShaderConfig& config, const ColorChannelConfig& cc, u8 i, bool alpha) -> std::string {
+// Where a color channel is evaluated. The fragment stage gets its inputs from varyings.
+enum class LightingStage { Vertex, Fragment };
+
+auto lighting_func(const ShaderConfig& config, const ColorChannelConfig& cc, u8 i, bool alpha,
+                   LightingStage lightingStage = LightingStage::Vertex) -> std::string {
+  const bool perPixel = lightingStage == LightingStage::Fragment;
   std::string_view swizzle = alpha ? ".a"sv : ""sv;
-  std::string outVar = fmt::format("out.cc{}", i);
-  std::string_view posVar = "mv_pos"sv;
-  std::string_view nrmVar = "mv_nrm"sv;
+  std::string outVar = fmt::format("{}{}", perPixel ? "rast"sv : "out.cc"sv, i);
+  std::string_view posVar = perPixel ? "in.light_pos"sv : "mv_pos"sv;
+  std::string_view nrmVar = perPixel ? "light_nrm"sv : "mv_nrm"sv;
+  const auto vtxColor = [&] {
+    return perPixel ? fmt::format("in.vtx_clr{}", i) : vtx_attr(config, static_cast<GXAttr>(GX_VA_CLR0 + i));
+  };
 
   std::string ambSrc, matSrc;
   if (cc.ambSrc == GX_SRC_VTX) {
-    ambSrc = vtx_attr(config, static_cast<GXAttr>(GX_VA_CLR0 + i));
+    ambSrc = vtxColor();
   } else if (cc.ambSrc == GX_SRC_REG) {
     ambSrc = fmt::format("ubuf.cc{0}{1}_amb", i, alpha ? "a"sv : ""sv);
   }
 
   if (cc.matSrc == GX_SRC_VTX) {
-    matSrc = vtx_attr(config, static_cast<GXAttr>(GX_VA_CLR0 + i));
+    matSrc = vtxColor();
   } else if (cc.matSrc == GX_SRC_REG) {
     matSrc = fmt::format("ubuf.cc{0}{1}_mat", i, alpha ? "a"sv : ""sv);
   }
@@ -819,13 +843,13 @@ auto lighting_func(const ShaderConfig& config, const ColorChannelConfig& cc, u8 
           attn = max(0.0, cos_attn / dist_attn);)""",
                               nrmVar, dist_attn);
   }
-  std::string_view lightDiffFn;
+  std::string lightDiffFn;
   if (diffFn == GX_DF_NONE) {
-    lightDiffFn = "1.0"sv;
+    lightDiffFn = "1.0"s;
   } else if (diffFn == GX_DF_SIGN) {
-    lightDiffFn = "dot(ldir, mv_nrm)"sv;
+    lightDiffFn = fmt::format("dot(ldir, {})", nrmVar);
   } else if (diffFn == GX_DF_CLAMP) {
-    lightDiffFn = "max(0.0, dot(ldir, mv_nrm))"sv;
+    lightDiffFn = fmt::format("max(0.0, dot(ldir, {}))", nrmVar);
   }
   return fmt::format(R"""(
     {{
@@ -1076,7 +1100,8 @@ std::string build_shader_source(const ShaderConfig& config, DstAlphaMode dstAlph
       std::string_view outReg = regName[stage.colorOp.outReg];
       std::string op = tev_color_op(stage.colorOp.op, tev_bias(stage.colorOp.bias), tev_scale(stage.colorOp.scale),
                                     stage.colorOp.clamp, color_arg(stage.colorPass.a), color_arg(stage.colorPass.b),
-                                    color_arg(stage.colorPass.c), color_arg_reg(stage.colorPass.d, idx, config, stage));
+                                    color_arg(stage.colorPass.c), color_arg_reg(stage.colorPass.d, idx, config, stage),
+                                    config.softHighlights && scales_up_light(config, stage));
       fragmentFn += fmt::format("\n    // TEV stage {2}\n    {0} = vec4f({1}, {0}.a);", outReg, op, idx);
       colorNormalized[stage.colorOp.outReg] = stage.colorOp.clamp;
     }
@@ -1124,6 +1149,23 @@ std::string build_shader_source(const ShaderConfig& config, DstAlphaMode dstAlph
     }
   }
 
+  if (config.softHighlights) {
+    // Up to the knee nothing changes. From there the brightest component rises ever slower, up to 1 at the most that a
+    // stage can output, so that very bright light still has shades (extended Reinhard). The others keep their proportion
+    // to it, so that the hue stays.
+    uniformPre +=
+        "\n"
+        "fn soft_highlights(in: vec3f) -> vec3f {\n"
+        "    let knee = 0.6;\n"
+        "    let color = max(in, vec3f(0.0));\n"
+        "    let peak = max(color.r, max(color.g, color.b));\n"
+        "    if (peak <= knee) { return color; }\n"
+        "    let over = (peak - knee) / (1.0 - knee);\n"
+        "    let most = (4.0 - knee) / (1.0 - knee);\n"
+        "    let soft_over = min(over * (1.0 + over / (most * most)) / (1.0 + over), 1.0);\n"
+        "    return color * ((knee + (1.0 - knee) * soft_over) / peak);\n"
+        "}\n";
+  }
   if (info.lightingEnabled) {
     uniBufAttrs += fmt::format(FMT_STRING(R"""(
     lights: array<Light, {}>,
@@ -1143,6 +1185,7 @@ std::string build_shader_source(const ShaderConfig& config, DstAlphaMode dstAlph
         "};";
   }
 
+  bool hasLightVaryings = false;
   for (int i = 0; i < info.sampledColorChannels.size(); ++i) {
     if (!info.sampledColorChannels.test(i)) {
       continue;
@@ -1164,9 +1207,28 @@ std::string build_shader_source(const ShaderConfig& config, DstAlphaMode dstAlph
     }
 
     vtxOutAttrs += fmt::format("\n    @location({}) cc{}: vec4f,", vtxOutIdx++, i);
+    // Also when the fragment stage evaluates them: texgens can read the color channels.
     vtxXfrAttrs += lighting_func(config, cc, i, false);
     vtxXfrAttrs += lighting_func(config, cca, i, true);
     fragmentFnPre += fmt::format("\n    var rast{0} = in.cc{0};", i);
+    if (config.pixelLighting && (cc.lightingEnabled || cca.lightingEnabled)) {
+      if (!hasLightVaryings) {
+        hasLightVaryings = true;
+        vtxOutAttrs += fmt::format("\n    @location({}) light_pos: vec3f,", vtxOutIdx++);
+        vtxOutAttrs += fmt::format("\n    @location({}) light_nrm: vec3f,", vtxOutIdx++);
+        vtxXfrAttrs += "\n    out.light_pos = mv_pos;\n    out.light_nrm = mv_nrm;";
+        fragmentFnPre +=
+            "\n    let light_nrm = select(in.light_nrm, normalize(in.light_nrm), dot(in.light_nrm, in.light_nrm) > "
+            "1e-10);";
+      }
+      if (cc.matSrc == GX_SRC_VTX || cca.matSrc == GX_SRC_VTX || cc.ambSrc == GX_SRC_VTX || cca.ambSrc == GX_SRC_VTX) {
+        vtxOutAttrs += fmt::format("\n    @location({}) vtx_clr{}: vec4f,", vtxOutIdx++, i);
+        vtxXfrAttrs +=
+            fmt::format("\n    out.vtx_clr{} = {};", i, vtx_attr(config, static_cast<GXAttr>(GX_VA_CLR0 + i)));
+      }
+      fragmentFnPre += lighting_func(config, cc, i, false, LightingStage::Fragment);
+      fragmentFnPre += lighting_func(config, cca, i, true, LightingStage::Fragment);
+    }
   }
   for (int i = 0; i < info.sampledKColors.size(); ++i) {
     if (info.sampledKColors.test(i)) {

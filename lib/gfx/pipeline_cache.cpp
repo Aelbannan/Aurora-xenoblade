@@ -41,6 +41,10 @@ constexpr int PipelineCacheSchema = 1;
 constexpr const char* InitialPipelineCacheName = "initial_pipeline_cache.db";
 constexpr const char* SdlVfsName = "aurora_pipeline_cache_sdl_vfs";
 
+// AuroraLightOption flags; see precompile_light_options
+static std::atomic<uint8_t> g_wantedLightOptions = 0;
+static uint8_t g_precompiledLightOptions = 0;
+
 using NewPipelineCallback = std::function<CompiledPipeline()>;
 
 struct PendingPipeline {
@@ -1176,6 +1180,48 @@ void rebuild_pipeline_cache() {
   }
 }
 
+void set_precompiled_light_options(uint8_t options) { g_wantedLightOptions = options; }
+
+// Only what is known now: a pipeline that is new after this is needed at once anyway. The variants are not remembered,
+// so that the cache on disk only grows by those that are drawn.
+static void precompile_light_options(uint8_t options) {
+  ZoneScoped;
+  std::vector<std::pair<uint32_t, gx::PipelineConfig>> variants;
+  {
+    std::lock_guard lock{g_pipelineMutex};
+    for (const auto& pipeline : g_knownPipelines | std::views::values) {
+      if (const auto* config = std::get_if<gx::PipelineConfig>(&pipeline.config)) {
+        if (auto variant = gx::with_light_options(*config, options)) {
+          variants.emplace_back(pipeline.firstFrameUsed, *variant);
+        }
+      }
+    }
+  }
+  std::ranges::sort(variants, {}, &std::pair<uint32_t, gx::PipelineConfig>::first);
+  const auto scene = scene_render_target_layout();
+  auto offscreen = scene;
+  offscreen.colorAttachmentCount = 1;
+  offscreen.sampleCount = 1;
+  detail::finalize_render_target_layout(offscreen);
+  for (const auto& config : variants | std::views::values) {
+    resolve_pipeline(ShaderType::GX, config, scene, PipelinePriority::Background);
+    if (offscreen.key != scene.key) {
+      resolve_pipeline(ShaderType::GX, config, offscreen, PipelinePriority::Background);
+    }
+  }
+  Log.info("Precompiling {} pipelines with light options {}", variants.size(), options);
+}
+
+static void update_precompiled_light_options() {
+  const uint8_t options = g_wantedLightOptions;
+  if (options != g_precompiledLightOptions) {
+    g_precompiledLightOptions = options;
+    if (options != 0) {
+      precompile_light_options(options);
+    }
+  }
+}
+
 void initialize_pipeline_cache() {
   g_pipelineCacheBroken = false;
   g_pipelineCacheWriterStop = false;
@@ -1195,6 +1241,8 @@ void initialize_pipeline_cache() {
 
   const size_t loadedCount = load_pipeline_cache();
   rebuild_pipeline_cache();
+  // Before the cache is pruned, which deletes what has not been used by then
+  update_precompiled_light_options();
   if (!g_pipelineCacheBroken && loadedCount > 0) {
     g_gpuCachePrunePending = true;
   }
@@ -1228,6 +1276,8 @@ void shutdown_pipeline_cache() {
   g_pipelines.clear();
   g_knownPipelines.clear();
   g_pipelineLayoutKey.reset();
+  g_wantedLightOptions = 0;
+  g_precompiledLightOptions = 0;
   g_pipelineQueue.clear();
   g_backgroundPipelineQueue.clear();
   g_backgroundPipelines.clear();
@@ -1243,7 +1293,9 @@ void begin_pipeline_frame() {
   }
   if (g_pipelineLayoutKey != scene_render_target_layout().key) {
     rebuild_pipeline_cache();
+    g_precompiledLightOptions = 0;
   }
+  update_precompiled_light_options();
 }
 
 void end_pipeline_frame() {

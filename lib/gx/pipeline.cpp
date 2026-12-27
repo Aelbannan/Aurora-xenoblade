@@ -12,6 +12,22 @@
 
 namespace aurora::gx {
 
+std::optional<PipelineConfig> with_light_options(const PipelineConfig& config, u8 options) {
+  const auto& shader = config.shaderConfig;
+  const auto& color = shader.colorChannels[0];
+  const auto& alpha = shader.colorChannels[2];
+  if (options == 0 || shader.lineMode != 0 || !color.lightingEnabled ||
+      color.matSrc != GX_SRC_VTX || color.ambSrc != GX_SRC_REG || color.diffFn != GX_DF_CLAMP ||
+      color.attnFn != GX_AF_SPOT || alpha.lightingEnabled || shader.colorChannels[1].lightingEnabled ||
+      shader.colorChannels[1].matSrc != GX_SRC_REG || shader.colorChannels[3].lightingEnabled) {
+    return std::nullopt;
+  }
+  PipelineConfig result = config;
+  result.shaderConfig.pixelLighting = (options & AURORA_LIGHT_PER_PIXEL) != 0;
+  result.shaderConfig.softHighlights = (options & AURORA_LIGHT_SOFT_HIGHLIGHTS) != 0;
+  return result;
+}
+
 gfx::CompiledPipeline create_pipeline(const PipelineConfig& config, const gfx::RenderTargetLayout& layout) {
   ZoneScoped;
   const auto hash = xxh3_hash(layout.key, xxh3_hash(config, static_cast<HashType>(gfx::ShaderType::GX)));

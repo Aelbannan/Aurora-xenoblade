@@ -205,6 +205,7 @@ wgpu::PrimitiveState to_primitive_state(GXCullMode gx_cullMode) {
     cullMode = wgpu::CullMode::Front;
     break;
   case GX_CULL_BACK:
+  case GX_CULL_ALL: // never drawn, but older pipeline caches can have it
     cullMode = wgpu::CullMode::Back;
     break;
   case GX_CULL_NONE:
@@ -433,13 +434,24 @@ void populate_pipeline_config(PipelineConfig& config, GXPrimitive primitive, GXV
   } else {
     config.shaderConfig.lineMode = 0;
   }
-  config.shaderConfig.tevSwapTable = g_gxState.tevSwapTable;
+  // A stage that names a texcoord without a texgen reads texcoord 0
+  const auto fixTexCoord = [](GXTexCoordID& id) {
+    if (id != GX_TEXCOORD_NULL && id >= g_gxState.numTexGens) {
+      id = GX_TEXCOORD0;
+    }
+  };
   for (u8 i = 0; i < g_gxState.numTevStages; ++i) {
     config.shaderConfig.tevStages[i] = g_gxState.tevStages[i];
+    fixTexCoord(config.shaderConfig.tevStages[i].texCoordId);
+    // Tables that no stage uses keep their defaults, so that they don't make a pipeline of their own
+    for (const auto swap : {g_gxState.tevStages[i].tevSwapRas, g_gxState.tevStages[i].tevSwapTex}) {
+      config.shaderConfig.tevSwapTable[swap] = g_gxState.tevSwapTable[swap];
+    }
   }
   config.shaderConfig.tevStageCount = g_gxState.numTevStages;
   for (u8 i = 0; i < g_gxState.numIndStages; ++i) {
     config.shaderConfig.indStages[i] = g_gxState.indStages[i];
+    fixTexCoord(config.shaderConfig.indStages[i].texCoordId);
   }
   config.shaderConfig.numIndStages = g_gxState.numIndStages;
   for (u8 i = 0; i < MaxColorChannels; ++i) {

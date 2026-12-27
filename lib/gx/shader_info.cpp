@@ -439,9 +439,13 @@ void validate_shader_config(const ShaderConfig& config, const ShaderInfo& info, 
     }
     const auto& tcg = config.tcgs[i];
     if (tcg.src == GX_MAX_TEXGENSRC && !(tcg.type >= GX_TG_BUMP0 && tcg.type <= GX_TG_BUMP7)) {
-      UNLIKELY FATAL("GX: a stage reads texcoord {}, but no texgen makes it (undefined on console). Usually a "
-                     "TEV or indirect stage is still set from an earlier draw.\n{}",
-                     i, describe_texturing(config, numTexGens));
+      static std::atomic<u32> sReported{0};
+      if (sReported.fetch_add(1, std::memory_order_relaxed) < 8) {
+        Log.warn("GX: a stage reads texcoord {}, but no texgen makes it (undefined on console, drawn with a constant "
+                 "texcoord). Usually a TEV or indirect stage is still set from an earlier draw.\n{}",
+                 i, describe_texturing(config, numTexGens));
+      }
+      continue;
     }
     if (tcg.src >= GX_TG_TEX0 && tcg.src <= GX_TG_TEX7) {
       const auto attr = static_cast<GXAttr>(GX_VA_TEX0 + (tcg.src - GX_TG_TEX0));

@@ -384,6 +384,11 @@ static void push_gx_draw(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, gfx::Rang
   auto& state = g_gxState;
   auto& cache = sDrawCache;
 
+  const u8 lineMode = line_mode_for_prim(prim);
+  if (lineMode == 0 && state.cullMode == GX_CULL_ALL) {
+    return; // no triangle is drawn
+  }
+
   DrawImmediateData immediates{.vtxStart = vertRange.offset, .currentPnMtx = state.currentPnMtx};
   for (int i = GX_VA_POS; i <= GX_VA_TEX7; ++i) {
     if (state.vtxDesc[i] != GX_INDEX8 && state.vtxDesc[i] != GX_INDEX16) {
@@ -396,7 +401,6 @@ static void push_gx_draw(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, gfx::Rang
     immediates.arrayStart[i - GX_VA_POS] = array.cachedRange.offset;
   }
 
-  const u8 lineMode = line_mode_for_prim(prim);
   const auto targetLayoutKey = gfx::get_render_target_layout().key;
   const bool pipelineValid = cache.hasPipeline && (state.dirty & DirtyPipeline) == 0 && cache.fmt == fmt &&
                              cache.lineMode == lineMode && cache.targetLayoutKey == targetLayoutKey;

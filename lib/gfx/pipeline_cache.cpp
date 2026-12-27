@@ -13,8 +13,10 @@
 #include "../webgpu/gpu.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <condition_variable>
+#include <cstdlib>
 #include <deque>
 #include <filesystem>
 #include <functional>
@@ -93,6 +95,7 @@ static std::optional<uint64_t> g_pipelineLayoutKey;
 static std::deque<PendingPipeline> g_pipelineQueue;
 static std::deque<PendingPipeline> g_backgroundPipelineQueue;
 static absl::flat_hash_set<PipelineRef> g_pendingPipelines;
+static absl::flat_hash_set<PipelineRef> g_backgroundPipelines; // those of them in g_backgroundPipelineQueue
 static std::atomic_bool g_gpuCachePrunePending = false;
 
 static sqlite3* g_pipelineCacheDb = nullptr;
@@ -393,7 +396,7 @@ enum class PipelinePriority {
 };
 
 static void promote_pending_pipeline(PipelineRef hash, PipelinePriority priority) {
-  if (priority == PipelinePriority::Background) {
+  if (priority == PipelinePriority::Background || g_backgroundPipelines.erase(hash) == 0) {
     return;
   }
 
@@ -422,6 +425,7 @@ static std::optional<PendingPipeline> take_pending_pipeline(PipelineRef hash) {
   if (backgroundIt != g_backgroundPipelineQueue.end()) {
     PendingPipeline pending = std::move(*backgroundIt);
     g_backgroundPipelineQueue.erase(backgroundIt);
+    g_backgroundPipelines.erase(hash);
     g_pendingPipelines.erase(hash);
     return pending;
   }
@@ -499,6 +503,7 @@ static PipelineRef find_pipeline_impl(PipelineRef runtimeKey, NewPipelineCallbac
       switch (priority) {
       case PipelinePriority::Background:
         g_backgroundPipelineQueue.emplace_back(std::move(pending));
+        g_backgroundPipelines.insert(runtimeKey);
         break;
       case PipelinePriority::Normal:
         g_pipelineQueue.emplace_back(std::move(pending));
@@ -581,6 +586,28 @@ static std::string pipeline_cache_seed_path() {
   return path;
 }
 
+// Tells one bundled cache from another by its size and SQLite header, which has the change counter and the user_version.
+// Not 0, which means that there is none. PRAGMA user_version of the user's cache is the last one that was merged.
+static int32_t pipeline_cache_seed_id(const std::string& path) {
+  SDL_IOStream* io = SDL_IOFromFile(path.c_str(), "rb");
+  if (io == nullptr) {
+    return 0;
+  }
+  struct {
+    std::array<uint8_t, 104> header{};
+    int64_t size = 0;
+  } data;
+  constexpr size_t HeaderSize = 100;
+  data.size = SDL_GetIOSize(io);
+  const bool valid = data.size > 0 && SDL_ReadIO(io, data.header.data(), HeaderSize) == HeaderSize;
+  SDL_CloseIO(io);
+  if (!valid) {
+    return 0;
+  }
+  const auto id = static_cast<int32_t>(xxh3_hash_s(&data, sizeof(data)));
+  return id != 0 ? id : 1;
+}
+
 static sqlite3* open_pipeline_cache_seed_db(const std::string& path) {
   if (!register_sdl_vfs()) {
     Log.warn("Failed to register SDL pipeline cache seed VFS");
@@ -621,6 +648,15 @@ static void seed_pipeline_cache() {
   }
 
   const auto seedPath = pipeline_cache_seed_path();
+  const auto seedId = pipeline_cache_seed_id(seedPath);
+  int32_t mergedId = 0;
+  sqlite::exec(g_pipelineCacheDb, "PRAGMA user_version;", [&mergedId](int, char** values, char**) {
+    mergedId = static_cast<int32_t>(std::strtol(values[0], nullptr, 10));
+  });
+  if (seedId != 0 && seedId == mergedId) {
+    return;
+  }
+
   sqlite3* seedDb = open_pipeline_cache_seed_db(seedPath);
   if (seedDb == nullptr) {
     return;
@@ -698,6 +734,9 @@ static void seed_pipeline_cache() {
     }
 
     if (!writeFailed && !readFailed) {
+      if (seedId != 0) {
+        sqlite::exec(g_pipelineCacheDb, fmt::format("PRAGMA user_version = {};", seedId).c_str());
+      }
       tx.commit();
     }
   }
@@ -764,7 +803,8 @@ static bool prepare_pipeline_cache_db() {
 
     if (!schemaFailed && !schemaMatch) {
       const auto schemaSql = fmt::format(
-          R"(DROP TABLE IF EXISTS pipeline_cache;
+          R"(PRAGMA user_version = 0;
+DROP TABLE IF EXISTS pipeline_cache;
 CREATE TABLE pipeline_cache (
   type INTEGER NOT NULL,
   hash INTEGER NOT NULL,
@@ -980,6 +1020,7 @@ static void pipeline_worker() {
       auto& source = !g_pipelineQueue.empty() ? g_pipelineQueue : g_backgroundPipelineQueue;
       pending = std::move(source.front());
       source.pop_front();
+      g_backgroundPipelines.erase(pending.hash);
     }
     auto result = pending.create();
     const auto pipelineCount = result.pipeline_count();
@@ -1189,6 +1230,7 @@ void shutdown_pipeline_cache() {
   g_pipelineLayoutKey.reset();
   g_pipelineQueue.clear();
   g_backgroundPipelineQueue.clear();
+  g_backgroundPipelines.clear();
   g_pendingPipelines.clear();
 
   queuedPipelines = 0;

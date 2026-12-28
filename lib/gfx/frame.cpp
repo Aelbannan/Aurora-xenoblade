@@ -15,7 +15,9 @@
 #include "../webgpu/gpu.hpp"
 #include "../webgpu/gpu_prof.hpp"
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -221,7 +223,7 @@ void map_staging_buffer(size_t slot, bool releaseSlotOnCompletion = false) {
   }
 
   g_stagingBuffers[slot].MapAsync(
-      wgpu::MapMode::Write, 0, StagingBufferSize, wgpu::CallbackMode::AllowSpontaneous,
+      wgpu::MapMode::Write, 0, g_stagingBuffers[slot].GetSize(), wgpu::CallbackMode::AllowSpontaneous,
       [slot, releaseSlotOnCompletion](wgpu::MapAsyncStatus status, wgpu::StringView message) {
         if (status == wgpu::MapAsyncStatus::CallbackCancelled || status == wgpu::MapAsyncStatus::Aborted) {
           Log.warn("Buffer mapping {}: {}", magic_enum::enum_name(status), message);
@@ -238,6 +240,115 @@ void map_staging_buffer(size_t slot, bool releaseSlotOnCompletion = false) {
           g_stagingSlots.release(slot);
         }
       });
+}
+
+// Of a frame, in multiples of the sizes at the start: what the last one needed, and what was asked for
+std::atomic<float> g_lastDrawBufferNeed{0.f};
+std::atomic<uint32_t> g_reservedDrawBufferScale{1};
+constexpr float DrawBufferGrowShare = 0.6f;   // when more than this is used, they grow
+constexpr float DrawBufferTargetShare = 0.5f; // until no more than this is
+
+wgpu::Buffer create_buffer(wgpu::BufferUsage usage, uint64_t size, const char* label, bool mapped = false) {
+  const wgpu::BufferDescriptor descriptor{
+      .label = label,
+      .usage = usage,
+      .size = size,
+      .mappedAtCreation = mapped,
+  };
+  return g_device.CreateBuffer(&descriptor);
+}
+
+void create_draw_buffers() {
+  const auto& sizes = g_resources.drawBufferSizes;
+  g_resources.uniformBuffer = create_buffer(wgpu::BufferUsage::Uniform | wgpu::BufferUsage::CopyDst, sizes.uniforms(),
+                                            "Shared Uniform Buffer");
+  g_resources.vertexBuffer =
+      create_buffer(wgpu::BufferUsage::Storage | wgpu::BufferUsage::Vertex | wgpu::BufferUsage::CopyDst, sizes.verts(),
+                    "Shared Vertex Buffer");
+  g_resources.indexBuffer =
+      create_buffer(wgpu::BufferUsage::Index | wgpu::BufferUsage::CopyDst, sizes.indices(), "Shared Index Buffer");
+  g_resources.storageBuffer =
+      create_buffer(wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopyDst, sizes.storage(), "Shared Storage Buffer");
+}
+
+void create_draw_buffer_bind_groups() {
+  {
+    const std::array entries{
+        wgpu::BindGroupEntry{
+            .binding = 0,
+            .buffer = g_resources.vertexBuffer,
+        },
+        wgpu::BindGroupEntry{
+            .binding = 1,
+            .buffer = g_resources.storageBuffer,
+        },
+    };
+    const wgpu::BindGroupDescriptor bindGroupDescriptor{
+        .label = "Static bind group",
+        .layout = g_resources.staticBindGroupLayout,
+        .entryCount = entries.size(),
+        .entries = entries.data(),
+    };
+    g_resources.staticBindGroup = g_device.CreateBindGroup(&bindGroupDescriptor);
+  }
+  {
+    const std::array entries{
+        wgpu::BindGroupEntry{
+            .binding = 0,
+            .buffer = g_resources.uniformBuffer,
+            .size = gx::MaxUniformSize,
+        },
+    };
+    const wgpu::BindGroupDescriptor bindGroupDescriptor{
+        .label = "Uniform bind group",
+        .layout = g_resources.uniformBindGroupLayout,
+        .entryCount = entries.size(),
+        .entries = entries.data(),
+    };
+    g_resources.uniformBindGroup = g_device.CreateBindGroup(&bindGroupDescriptor);
+  }
+}
+
+void create_staging_buffer(size_t slot, bool mapped) {
+  const auto label = fmt::format("Staging Buffer {}", slot);
+  g_stagingBuffers[slot] = create_buffer(wgpu::BufferUsage::MapWrite | wgpu::BufferUsage::CopySrc,
+                                         g_resources.drawBufferSizes.staging(), label.c_str(), mapped);
+}
+
+uint32_t max_draw_buffer_scale() {
+  const auto& limits = g_resources.limits;
+  uint32_t scale = 1;
+  while (true) {
+    const DrawBufferSizes next{scale + 1};
+    if (next.staging() > limits.maxBufferSize || next.verts() > limits.maxStorageBufferBindingSize ||
+        next.storage() > limits.maxStorageBufferBindingSize) {
+      return scale;
+    }
+    ++scale;
+  }
+}
+
+// Before a frame is recorded.
+void grow_draw_buffers() {
+  const uint32_t current = g_resources.drawBufferSizes.scale;
+  const float need = g_lastDrawBufferNeed.load(std::memory_order_relaxed);
+  uint32_t scale = std::max(current, g_reservedDrawBufferScale.load(std::memory_order_relaxed));
+  if (need > DrawBufferGrowShare * static_cast<float>(scale)) {
+    scale = static_cast<uint32_t>(std::ceil(need / DrawBufferTargetShare));
+  }
+  if (scale <= current) {
+    return;
+  }
+  scale = std::min(scale, max_draw_buffer_scale());
+  if (scale <= current) {
+    return;
+  }
+  // The last frames are encoded with the old ones
+  render_worker::synchronize();
+  g_resources.drawBufferSizes.scale = scale;
+  create_draw_buffers();
+  create_draw_buffer_bind_groups();
+  Log.info("Draw buffers are now {} times as large as at the start", scale);
 }
 } // namespace
 
@@ -406,30 +517,11 @@ void initialize() {
   // For uniform & storage buffer offset alignments
   g_device.GetLimits(&g_resources.limits);
 
-  const auto createBuffer = [](wgpu::Buffer& out, wgpu::BufferUsage usage, uint64_t size, const char* label) {
-    if (size <= 0) {
-      return;
-    }
-    const wgpu::BufferDescriptor descriptor{
-        .label = label,
-        .usage = usage,
-        .size = size,
-    };
-    out = g_device.CreateBuffer(&descriptor);
-  };
-  createBuffer(g_resources.uniformBuffer, wgpu::BufferUsage::Uniform | wgpu::BufferUsage::CopyDst, UniformBufferSize,
-               "Shared Uniform Buffer");
-  createBuffer(g_resources.vertexBuffer,
-               wgpu::BufferUsage::Storage | wgpu::BufferUsage::Vertex | wgpu::BufferUsage::CopyDst, VertexBufferSize,
-               "Shared Vertex Buffer");
-  createBuffer(g_resources.indexBuffer, wgpu::BufferUsage::Index | wgpu::BufferUsage::CopyDst, IndexBufferSize,
-               "Shared Index Buffer");
-  createBuffer(g_resources.storageBuffer, wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopyDst, StorageBufferSize,
-               "Shared Storage Buffer");
+  g_resources.drawBufferSizes = {};
+  g_lastDrawBufferNeed.store(0.f, std::memory_order_relaxed);
+  create_draw_buffers();
   for (size_t i = 0; i < g_stagingBuffers.size(); ++i) {
-    const auto label = fmt::format("Staging Buffer {}", i);
-    createBuffer(g_stagingBuffers[i], wgpu::BufferUsage::MapWrite | wgpu::BufferUsage::CopySrc, StagingBufferSize,
-                 label.c_str());
+    create_staging_buffer(i, false);
   }
   for (auto& state : g_mappingStates) {
     state.store(BufferMapState::Unmapped, std::memory_order_release);
@@ -465,23 +557,6 @@ void initialize() {
         .entries = layoutEntries.data(),
     };
     g_resources.staticBindGroupLayout = g_device.CreateBindGroupLayout(&layoutDesc);
-    const std::array entries{
-        wgpu::BindGroupEntry{
-            .binding = 0,
-            .buffer = g_resources.vertexBuffer,
-        },
-        wgpu::BindGroupEntry{
-            .binding = 1,
-            .buffer = g_resources.storageBuffer,
-        },
-    };
-    const wgpu::BindGroupDescriptor bindGroupDescriptor{
-        .label = "Static bind group",
-        .layout = g_resources.staticBindGroupLayout,
-        .entryCount = entries.size(),
-        .entries = entries.data(),
-    };
-    g_resources.staticBindGroup = g_device.CreateBindGroup(&bindGroupDescriptor);
   }
 
   {
@@ -503,21 +578,9 @@ void initialize() {
         .entries = layoutEntries.data(),
     };
     g_resources.uniformBindGroupLayout = g_device.CreateBindGroupLayout(&layoutDesc);
-    const std::array entries{
-        wgpu::BindGroupEntry{
-            .binding = 0,
-            .buffer = g_resources.uniformBuffer,
-            .size = gx::MaxUniformSize,
-        },
-    };
-    const wgpu::BindGroupDescriptor bindGroupDescriptor{
-        .label = "Uniform bind group",
-        .layout = g_resources.uniformBindGroupLayout,
-        .entryCount = entries.size(),
-        .entries = entries.data(),
-    };
-    g_resources.uniformBindGroup = g_device.CreateBindGroup(&bindGroupDescriptor);
   }
+
+  create_draw_buffer_bind_groups();
 
   gx::initialize();
 #ifdef AURORA_ENABLE_RMLUI
@@ -632,6 +695,7 @@ bool begin_frame() {
     return false;
   }
 
+  grow_draw_buffers();
   auto& frame = g_framePackets[frameSlot];
   frame = {};
   frame.frameId = g_nextFrameId++;
@@ -640,6 +704,10 @@ bool begin_frame() {
   prepare_recording();
   frame.efb = efb::prepare_frame();
   size_t bufferOffset = 0;
+  const auto& sizes = g_resources.drawBufferSizes;
+  if (g_stagingBuffers[*stagingSlot].GetSize() != sizes.staging()) {
+    create_staging_buffer(*stagingSlot, true);
+  }
   const auto& stagingBuf = g_stagingBuffers[*stagingSlot];
   const auto mapBuffer = [&](ByteBuffer& buf, uint64_t size) {
     if (size <= 0) {
@@ -648,10 +716,10 @@ bool begin_frame() {
     buf = ByteBuffer{static_cast<u8*>(stagingBuf.GetMappedRange(bufferOffset, size)), static_cast<size_t>(size)};
     bufferOffset += size;
   };
-  mapBuffer(frame.verts, VertexBufferSize);
-  mapBuffer(frame.uniforms, UniformBufferSize);
-  mapBuffer(frame.indices, IndexBufferSize);
-  mapBuffer(frame.storage, StorageBufferSize);
+  mapBuffer(frame.verts, sizes.verts());
+  mapBuffer(frame.uniforms, sizes.uniforms());
+  mapBuffer(frame.indices, sizes.indices());
+  mapBuffer(frame.storage, sizes.storage());
   if constexpr (UseTextureBuffer) {
     mapBuffer(frame.textureUpload, TextureUploadSize);
   }
@@ -697,6 +765,13 @@ void end_frame(EndFrameCallback callback) {
     g_resources.stats.lastIndexSize = stats.lastIndexSize;
     g_resources.stats.lastStorageSize = stats.lastStorageSize;
     g_resources.stats.lastTextureUploadSize = stats.lastTextureUploadSize;
+    const auto& sizes = g_resources.drawBufferSizes;
+    const auto share = [](uint32_t used, uint64_t size) { return static_cast<float>(used) / static_cast<float>(size); };
+    g_resources.stats.drawBufferShare =
+        std::max({share(stats.lastVertSize, sizes.verts()), share(stats.lastUniformSize, sizes.uniforms()),
+                  share(stats.lastIndexSize, sizes.indices()), share(stats.lastStorageSize, sizes.storage())});
+    g_lastDrawBufferNeed.store(g_resources.stats.drawBufferShare * static_cast<float>(sizes.scale),
+                               std::memory_order_relaxed);
     if (callback) {
       callback(encoder, std::move(afterSubmitCallbacks));
     }
@@ -714,6 +789,10 @@ void end_frame(EndFrameCallback callback) {
 }
 
 uint32_t current_frame() noexcept { return g_frameIndex; }
+
+void reserve_draw_buffers(uint32_t scale) noexcept {
+  g_reservedDrawBufferScale.store(scale, std::memory_order_relaxed);
+}
 
 void gpu_synchronize() { render_worker::synchronize(); }
 
@@ -750,4 +829,5 @@ float calculate_fps() noexcept {
 } // namespace aurora::gfx
 
 const AuroraStats* aurora_get_stats() { return &aurora::gfx::detail::resources().stats; }
+void aurora_reserve_draw_buffers(uint32_t scale) { aurora::gfx::reserve_draw_buffers(scale); }
 float aurora_get_fps() { return aurora::gfx::calculate_fps(); }

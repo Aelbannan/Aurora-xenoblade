@@ -9,8 +9,6 @@ namespace aurora::gfx::detail {
 
 inline constexpr size_t FrameSlotCount = 2;
 inline constexpr size_t StagingBufferCount = FrameSlotCount + 3;
-inline constexpr uint64_t StagingBufferSize = UniformBufferSize + VertexBufferSize + IndexBufferSize +
-                                              StorageBufferSize + (UseTextureBuffer ? TextureUploadSize : 0);
 
 const wgpu::Buffer& staging_buffer(size_t slot);
 
@@ -37,6 +35,8 @@ bool begin_frame();
 void end_frame(EndFrameCallback callback);
 uint32_t current_frame() noexcept;
 void gpu_synchronize();
+// Makes the buffers for what is drawn this many times as large as at the start, unless they already are.
+void reserve_draw_buffers(uint32_t scale) noexcept;
 void after_present() noexcept;
 float calculate_fps() noexcept;
 } // namespace aurora::gfx

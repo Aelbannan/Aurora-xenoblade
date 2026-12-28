@@ -211,5 +211,65 @@ TEST(DdsMipTailTest, RejectsMiplessLargeTextureButKeepsSmallWholeTexture) {
   EXPECT_TRUE(
       std::equal(tail->texture.data.data(), tail->texture.data.data() + tail->texture.data.size(), smallPixels.data()));
 }
+
+// A BC7 texture with all of its mips, whose bytes are the number of their mip.
+std::vector<uint8_t> bc7_dds(uint32_t width, uint32_t height) {
+  const auto encoded = dds::encode_rgba8_dds(4, 4, std::vector<uint8_t>(4 * 4 * 4));
+  std::vector<uint8_t> bytes(encoded.data(), encoded.data() + 128);
+  uint32_t mips = 0;
+  bytes.resize(148);
+  for (uint32_t w = width, h = height;; w = std::max(w / 2, 1u), h = std::max(h / 2, 1u)) {
+    bytes.resize(bytes.size() + size_t{(w + 3) / 4} * ((h + 3) / 4) * 16, static_cast<uint8_t>(mips));
+    ++mips;
+    if (w == 1 && h == 1) {
+      break;
+    }
+  }
+  write_u32(bytes, 8, 0x1u | 0x2u | 0x4u | 0x1000u | 0x20000u | 0x80000u);
+  write_u32(bytes, 12, height);
+  write_u32(bytes, 16, width);
+  write_u32(bytes, 28, mips);
+  write_u32(bytes, 80, 0x4u);
+  std::memcpy(bytes.data() + 84, "DX10", 4);
+  write_u32(bytes, 108, 0x1000u | 0x8u | 0x400000u);
+  write_u32(bytes, 128, 98u); // DXGI_FORMAT_BC7_UNORM
+  write_u32(bytes, 132, 3u);  // 2D
+  write_u32(bytes, 136, 0u);
+  write_u32(bytes, 140, 1u);
+  write_u32(bytes, 144, 0u);
+  return bytes;
+}
+
+TEST(DdsMipTailTest, StartsAtLargerMipWhenBlocksWouldBeCut) {
+  // 1280x760, 640x380, 320x190, 160x95, 80x47, 40x23
+  const auto cut = bc7_dds(1280, 760);
+  const auto tail = dds::parse_dds_mip_tail({cut.data(), cut.size()}, 64);
+  ASSERT_TRUE(tail.has_value());
+  EXPECT_FALSE(tail->includesBase);
+  EXPECT_EQ(tail->texture.width, 640u);
+  EXPECT_EQ(tail->texture.height, 380u);
+  EXPECT_EQ(tail->texture.mips, 10u);
+  ASSERT_FALSE(tail->texture.data.empty());
+  EXPECT_EQ(tail->texture.data.data()[0], 1u);
+
+  const auto whole = bc7_dds(512, 256);
+  const auto small = dds::parse_dds_mip_tail({whole.data(), whole.size()}, 64);
+  ASSERT_TRUE(small.has_value());
+  EXPECT_EQ(small->texture.width, 64u);
+  EXPECT_EQ(small->texture.height, 32u);
+}
+
+TEST(DdsMipTailTest, DoesNotFallBackToHugeMip) {
+  // Below the base, only 2044x2044 has whole blocks, which is more than 5 MB
+  const auto bytes = bc7_dds(4088, 4088);
+  EXPECT_FALSE(dds::parse_dds_mip_tail({bytes.data(), bytes.size()}, 64).has_value());
+}
+
+TEST(DdsMipTailTest, DoesNotFallBackToLargeBase) {
+  // Only the base has whole blocks: 380x1268, 190x634
+  const auto bytes = bc7_dds(380, 1268);
+  EXPECT_FALSE(dds::parse_dds_mip_tail({bytes.data(), bytes.size()}, 64).has_value());
+  EXPECT_TRUE(dds::parse_dds_bytes({bytes.data(), bytes.size()}).has_value());
+}
 } // namespace
 } // namespace aurora::gfx::texture_replacement

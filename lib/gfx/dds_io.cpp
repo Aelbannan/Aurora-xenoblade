@@ -262,6 +262,10 @@ std::optional<ParsedDDS> parse_dds_header(ArrayRef<uint8_t> bytes) noexcept {
   };
 }
 
+// Tails are read for every file at the start and stay in memory, so those above maxDimension need a limit too.
+constexpr uint64_t MaxLargerTailBytes = 2 * 1024 * 1024;
+
+// The first mip that fits in maxDimension, or a larger one if that cannot be a texture of its own.
 std::optional<uint32_t> mip_tail_start(const ParsedDDS& dds, uint32_t maxDimension) noexcept {
   if (maxDimension == 0) {
     return std::nullopt;
@@ -269,9 +273,23 @@ std::optional<uint32_t> mip_tail_start(const ParsedDDS& dds, uint32_t maxDimensi
   for (uint32_t mip = 0; mip < dds.mips; ++mip) {
     const uint32_t width = std::max(dds.width >> mip, 1u);
     const uint32_t height = std::max(dds.height >> mip, 1u);
-    if (width <= maxDimension && height <= maxDimension) {
-      return mip;
+    if (width > maxDimension || height > maxDimension) {
+      continue;
     }
+    // WebGPU needs whole blocks at the top level, so 1280x760 cannot start at 40x23. The next larger mip that has
+    // them goes instead, but not the base: that is the full texture, which loads when it is needed.
+    uint32_t start = mip;
+    while (!is_block_aligned(dds.format, std::max(dds.width >> start, 1u), std::max(dds.height >> start, 1u))) {
+      if (start <= 1) {
+        return std::nullopt;
+      }
+      --start;
+    }
+    if (start != mip && calc_texture_size(dds.format, std::max(dds.width >> start, 1u),
+                                          std::max(dds.height >> start, 1u), dds.mips - start) > MaxLargerTailBytes) {
+      return std::nullopt;
+    }
+    return start;
   }
   return std::nullopt;
 }

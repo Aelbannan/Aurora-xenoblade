@@ -162,13 +162,17 @@ struct EncoderTaskDescriptor {
   EncoderTaskCallback callback = nullptr;
   void* userdata = nullptr;
   EncoderTaskCompletionCallback afterSubmit = nullptr;
+  /// The task neither needs what the current EFB pass has drawn so far, nor changes anything that pass uses. It then
+  /// runs before that pass, which stays open: a break would store and load the whole EFB.
+  bool beforePass = false;
 };
 
 EncoderTaskId register_encoder_task_type(const EncoderTaskDescriptor& desc);
 void unregister_encoder_task_type(EncoderTaskId type) noexcept;
 /// Seals the current EFB pass, records an encoder task to execute on the frame
 /// encoder at this point, and resumes rendering on a pass that loads the
-/// existing contents. Payload semantics match push_custom_draw. Returns false
+/// existing contents. Tasks with beforePass set run before the current EFB pass
+/// instead, without a break. Payload semantics match push_custom_draw. Returns false
 /// (with a warning) outside an active render pass or while an offscreen pass
 /// is open.
 bool push_encoder_task(EncoderTaskId type, const void* payload, size_t payloadSize);
@@ -223,7 +227,9 @@ bool resolve_pass(const ResolveDesc& desc, ResolvedTargets& out);
 /// viewport/scissor. Subsequent draws target it until resolve_pass restores the
 /// EFB. Nesting is unsupported: returns false (with a warning) outside an
 /// active render pass or while any offscreen pass is already open.
-bool create_pass(uint32_t width, uint32_t height);
+/// GX viewports, scissors and copies count in pixels of the pass, or in units of
+/// (logicalWidth, logicalHeight) that cover all of it if those are not 0.
+bool create_pass(uint32_t width, uint32_t height, uint32_t logicalWidth = 0, uint32_t logicalHeight = 0);
 
 /// True while an offscreen pass (create_pass or GXCreateFrameBuffer) is open.
 bool is_offscreen() noexcept;

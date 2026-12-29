@@ -52,6 +52,7 @@ struct FrameRecorder {
   ClipRect suspendedEfbScissor;
   webgpu::TextureWithSampler offscreenColor;
   webgpu::TextureWithSampler offscreenDepth;
+  Vec2<uint32_t> offscreenLogicalSize; // 0 for that of the pass
   Viewport cachedViewport;
   ClipRect cachedScissor;
   bool suppressRenderWorker = false;
@@ -491,6 +492,7 @@ void finish_current_offscreen() {
   enqueue_pass(current_frame_packet(), g_recorder.currentRenderPass);
   g_recorder.offscreenColor = {};
   g_recorder.offscreenDepth = {};
+  g_recorder.offscreenLogicalSize = {};
 }
 
 void start_offscreen(uint32_t width, uint32_t height) {
@@ -596,11 +598,17 @@ const webgpu::TextureWithSampler& acquire_xfb(uint32_t width, uint32_t height, w
     };
     auto texture = webgpu::g_device.CreateTexture(&desc);
     auto view = texture.CreateView();
+    constexpr wgpu::SamplerDescriptor samplerDesc{
+        .label = "XFB sampler",
+        .magFilter = wgpu::FilterMode::Linear,
+        .minFilter = wgpu::FilterMode::Linear,
+    };
     g_xfb = webgpu::TextureWithSampler{
         .texture = std::move(texture),
         .view = std::move(view),
         .size = size,
         .format = format,
+        .sampler = webgpu::g_device.CreateSampler(&samplerDesc),
     };
   }
   return g_xfb;
@@ -621,6 +629,14 @@ present::Request record_present(present::TargetSnapshot target, webgpu::TextureW
 
   const auto width = std::max(1u, static_cast<uint32_t>(std::lround(viewport.width)));
   const auto height = std::max(1u, static_cast<uint32_t>(std::lround(viewport.height)));
+  if (source.sampler && source.size.width == width && source.size.height == height) {
+    // Nothing to scale
+    return {
+        .target = std::move(target),
+        .source = std::move(source),
+        .viewport = viewport,
+    };
+  }
   auto& pool = g_presentPools[g_recorder.frameSlot];
   if (pool.used == pool.textures.size()) {
     pool.textures.emplace_back();
@@ -1012,6 +1028,7 @@ static void resume_pass_after_copy(const RenderPass& prevPass, ClipRect rect, bo
   const bool fullTarget = left == 0 && top == 0 && right == targetSize.width && bottom == targetSize.height;
   RenderPass newPass{
       .label = pass_label(g_recorder.inOffscreen ? "Offscreen" : "EFB"),
+      .timingName = g_recorder.inOffscreen ? prevPass.timingName : std::string{},
       .colorAttachments = prevPass.colorAttachments,
       .colorAttachmentCount = prevPass.colorAttachmentCount,
       .depthStencilView = prevPass.depthStencilView,
@@ -1107,6 +1124,10 @@ void queue_palette_conv(tex_palette_conv::ConvRequest req) {
 
 bool is_offscreen() noexcept { return g_recorder.inOffscreen; }
 
+Vec2<uint32_t> offscreen_logical_size() noexcept {
+  return g_recorder.offscreenLogicalSize.x != 0 ? g_recorder.offscreenLogicalSize : get_render_target_size();
+}
+
 bool has_normal_attachment() noexcept {
   CHECK(g_recorder.currentRenderPass != UINT32_MAX, "has_normal_attachment called outside of a frame");
   const auto& pass = current_render_passes()[g_recorder.currentRenderPass];
@@ -1179,7 +1200,7 @@ void end_offscreen() {
   restore_efb();
 }
 
-bool create_pass(uint32_t width, uint32_t height) {
+bool create_pass(uint32_t width, uint32_t height, uint32_t logicalWidth, uint32_t logicalHeight) {
   if (width == 0 || height == 0) {
     Log.warn("create_pass: invalid size {}x{}", width, height);
     return false;
@@ -1197,6 +1218,9 @@ bool create_pass(uint32_t width, uint32_t height) {
   }
 
   begin_offscreen(width, height);
+  if (logicalWidth != 0 && logicalHeight != 0) {
+    g_recorder.offscreenLogicalSize = {logicalWidth, logicalHeight};
+  }
   return true;
 }
 
@@ -1409,7 +1433,8 @@ bool push_encoder_task(EncoderTaskId type, const void* payload, size_t payloadSi
     Log.warn("push_encoder_task: non-zero payload size with null payload");
     return false;
   }
-  if (!find_runtime_encoder_task_type(type)) {
+  const auto taskType = find_runtime_encoder_task_type(type);
+  if (!taskType) {
     Log.warn("push_encoder_task: unregistered encoder task type {:#x}", type);
     return false;
   }
@@ -1425,13 +1450,15 @@ bool push_encoder_task(EncoderTaskId type, const void* payload, size_t payloadSi
     return false;
   }
 
-  // Seal the current EFB pass, record the task between it and a continuation
-  // pass that loads the existing contents. EFB writes persist into the continuation, so
-  // content keeps the sealed pass alive even without a consumer.
   auto& frame = current_frame_packet();
   auto& prevPass = current_render_passes()[g_recorder.currentRenderPass];
-  prevPass.discardable = !prevPass.has_consumer() && !prevPass.has_content();
-  enqueue_pass(frame, g_recorder.currentRenderPass);
+  if (!taskType->beforePass) {
+    // Seal the current EFB pass, record the task between it and a continuation
+    // pass that loads the existing contents. EFB writes persist into the continuation, so
+    // content keeps the sealed pass alive even without a consumer.
+    prevPass.discardable = !prevPass.has_consumer() && !prevPass.has_content();
+    enqueue_pass(frame, g_recorder.currentRenderPass);
+  }
 
   const auto taskIndex = static_cast<uint32_t>(frame.encoderTasks.size());
   auto& task = frame.encoderTasks.emplace_back(EncoderTask{.type = type});
@@ -1443,7 +1470,9 @@ bool push_encoder_task(EncoderTaskId type, const void* payload, size_t payloadSi
   frame.ops.emplace_back(capture_frame_op(frame, FrameOpType::EncoderTask, taskIndex));
   enqueue_op(frame, opIndex);
 
-  resume_pass_loading(prevPass);
+  if (!taskType->beforePass) {
+    resume_pass_loading(prevPass);
+  } // or the current pass gets its place after the task once it is sealed
   return true;
 }
 

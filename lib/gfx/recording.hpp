@@ -122,6 +122,8 @@ void clear_rect(ClipRect rect, bool clearColor, bool clearAlpha, bool clearDepth
                 float clearDepthValue);
 uint32_t align_uniform(uint32_t value);
 Vec2<uint32_t> get_render_target_size() noexcept;
+// What GX coordinates cover the open offscreen pass with.
+Vec2<uint32_t> offscreen_logical_size() noexcept;
 void set_viewport(const Viewport& viewport) noexcept;
 void set_scissor(const ClipRect& scissor) noexcept;
 void push_debug_group(std::string label);

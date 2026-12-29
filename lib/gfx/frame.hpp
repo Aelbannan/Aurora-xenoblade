@@ -21,6 +21,7 @@ struct RegisteredEncoderTaskType {
   EncoderTaskCallback callback = nullptr;
   void* userdata = nullptr;
   EncoderTaskCompletionCallback afterSubmit = nullptr;
+  bool beforePass = false;
 };
 
 std::optional<RegisteredDrawType> find_runtime_draw_type(DrawTypeId id);

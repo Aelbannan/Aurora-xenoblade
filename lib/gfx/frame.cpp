@@ -70,6 +70,7 @@ struct RuntimeEncoderTaskType {
   EncoderTaskCallback callback = nullptr;
   void* userdata = nullptr;
   EncoderTaskCompletionCallback afterSubmit = nullptr;
+  bool beforePass = false;
   uint32_t generation = 1;
 };
 
@@ -383,6 +384,7 @@ std::optional<RegisteredEncoderTaskType> find_runtime_encoder_task_type(EncoderT
       .callback = slot->callback,
       .userdata = slot->userdata,
       .afterSubmit = slot->afterSubmit,
+      .beforePass = slot->beforePass,
   };
 }
 
@@ -480,6 +482,7 @@ EncoderTaskId register_encoder_task_type(const EncoderTaskDescriptor& desc) {
   slot.callback = desc.callback;
   slot.userdata = desc.userdata;
   slot.afterSubmit = desc.afterSubmit;
+  slot.beforePass = desc.beforePass;
   return make_draw_type_id(idx, slot.generation);
 }
 
@@ -494,6 +497,7 @@ void unregister_encoder_task_type(EncoderTaskId type) noexcept {
   slot.callback = nullptr;
   slot.userdata = nullptr;
   slot.afterSubmit = nullptr;
+  slot.beforePass = false;
   ++slot.generation;
   g_freeEncoderTaskTypeSlots.push_back(idx);
 }

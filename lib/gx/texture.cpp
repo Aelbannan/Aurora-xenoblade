@@ -499,6 +499,15 @@ bool use_replacement(std::optional<gfx::texture_replacement::ReplacementResult> 
   }
   return true;
 }
+
+// The caches keep the replacement itself, as the variant changes from draw to draw.
+gfx::TextureHandle select_variant(const gfx::TextureHandle& handle, uint64_t replacementId) noexcept {
+  if (g_gxState.textureVariant == 0 || replacementId == 0) {
+    return handle;
+  }
+  auto variant = gfx::texture_replacement::find_variant(replacementId, g_gxState.textureVariant);
+  return variant ? variant : handle;
+}
 } // namespace
 
 const TextureStats& texture_stats() noexcept { return s_stats; }
@@ -614,7 +623,7 @@ gfx::TextureHandle resolve_static_texture(const GXTexObj_& obj) {
       if (entry.handle && entry.texDataVersion == obj.texDataVersion && entry.tlutObjId == 0) {
         entry.lastUsedFrame = s_frameCount;
         ++s_stats.objectHits;
-        return entry.handle;
+        return select_variant(entry.handle, entry.replacementId);
       }
     }
   }
@@ -652,7 +661,7 @@ gfx::TextureHandle resolve_static_texture(const GXTexObj_& obj) {
   if (!obj.no_cache()) {
     store_cached_texture(obj, handle, 0, 0, replacementId);
   }
-  return handle;
+  return select_variant(handle, replacementId);
 }
 
 gfx::TextureHandle resolve_static_palette_texture(const GXTexObj_& obj, const GXTlutObj_& tlut) {
@@ -668,7 +677,7 @@ gfx::TextureHandle resolve_static_palette_texture(const GXTexObj_& obj, const GX
           tlutIt->second.lastUsedFrame = s_frameCount;
         }
         ++s_stats.objectHits;
-        return entry.handle;
+        return select_variant(entry.handle, entry.replacementId);
       }
     }
   }
@@ -708,7 +717,7 @@ gfx::TextureHandle resolve_static_palette_texture(const GXTexObj_& obj, const GX
   if (!obj.no_cache() && !tlut.no_cache()) {
     store_cached_texture(obj, handle, tlut.tlutObjId, tlut.tlutDataVersion, replacementId);
   }
-  return handle;
+  return select_variant(handle, replacementId);
 }
 
 void end_frame() noexcept {

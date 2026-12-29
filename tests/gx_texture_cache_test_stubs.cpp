@@ -21,6 +21,7 @@ std::optional<aurora::texture::TextureSourceKey> s_sourceKey;
 aurora::gfx::TextureHandle s_sourceReplacement;
 uint64_t s_replacementId = 0;
 uint64_t s_sourceReplacementId = 0;
+aurora::gfx::TextureHandle s_variant;
 } // namespace
 
 namespace aurora {
@@ -55,6 +56,7 @@ void reset_texture_stubs() {
   s_sourceReplacement.reset();
   s_replacementId = 0;
   s_sourceReplacementId = 0;
+  s_variant.reset();
 }
 
 uint64_t texture_allocations() { return s_textureAllocations; }
@@ -64,6 +66,7 @@ void set_replacement(gfx::TextureHandle handle, uint64_t id) {
   s_replacement = std::move(handle);
   s_replacementId = id;
 }
+void set_variant(gfx::TextureHandle handle) { s_variant = std::move(handle); }
 void set_source_replacement(aurora::texture::TextureSourceKey key, gfx::TextureHandle handle) {
   s_sourceKey = key;
   s_sourceReplacement = std::move(handle);
@@ -131,6 +134,10 @@ StreamingStats process_streaming() noexcept { return {}; }
 std::optional<ReplacementResult> find_pointer_replacement(const GXTexObj_& obj) noexcept {
   return s_replacementId != 0 ? std::optional{ReplacementResult{.handle = s_replacement, .id = s_replacementId}}
                               : std::nullopt;
+}
+
+TextureHandle find_variant(uint64_t replacementId, uint8_t variant) noexcept {
+  return replacementId == s_replacementId && variant == 1 ? s_variant : TextureHandle{};
 }
 
 bool should_build_source_key() noexcept { return s_sourceKey.has_value(); }

@@ -16,6 +16,7 @@ uint64_t palette_conversions();
 uint64_t copy_allocations();
 gfx::TextureHandle make_texture_handle(uint32_t width, uint32_t height, u32 format = GX_TF_RGBA8_PC);
 void set_replacement(gfx::TextureHandle handle, uint64_t id = 1);
+void set_variant(gfx::TextureHandle handle);
 void set_source_replacement(aurora::texture::TextureSourceKey key, gfx::TextureHandle handle);
 } // namespace aurora::gx::testing
 
@@ -215,6 +216,22 @@ TEST_F(GxTextureCacheTest, PendingReplacementPublishRebindsLoadedSlot) {
 
   EXPECT_NE(vanilla, replacement);
   EXPECT_EQ(g_gxState.textures[0].ref, replacement);
+}
+
+TEST_F(GxTextureCacheTest, VariantIsOnlyForItsDraws) {
+  std::array<uint8_t, 16> pixels{};
+  const auto obj = make_texture(pixels.data(), 1);
+  const auto replacement = testing::make_texture_handle(8, 8);
+  const auto variant = testing::make_texture_handle(8, 8);
+  testing::set_replacement(replacement, 77);
+  testing::set_variant(variant);
+
+  // Whichever is drawn first, both before and after the object is in the cache
+  for (const u8 number : {1, 0, 1, 0, 2}) {
+    g_gxState.textureVariant = number;
+    EXPECT_EQ(texture::resolve_static_texture(obj), number == 1 ? variant : replacement);
+  }
+  EXPECT_EQ(texture_stats().objectHits, 4);
 }
 
 TEST_F(GxTextureCacheTest, SourceReplacementReusesContentHashPass) {

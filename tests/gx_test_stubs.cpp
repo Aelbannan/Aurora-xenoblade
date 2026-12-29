@@ -5,6 +5,7 @@
 #include "gx/gx.hpp"
 #include "gfx/clear.hpp"
 #include "gfx/frame_packet.hpp"
+#include "gfx/pipeline_cache.hpp"
 #include "gfx/resources.hpp"
 #include "gfx/readback/gpu.hpp"
 #include "gfx/recording.hpp"
@@ -330,3 +331,7 @@ void aurora::gfx::push_debug_group(std::string) {}
 void push_debug_group(const char*) {}
 void pop_debug_group() {}
 void aurora::gfx::insert_debug_marker(std::string) {}
+
+namespace aurora::gfx {
+void set_precompiled_light_options(LightOptions) {}
+} // namespace aurora::gfx

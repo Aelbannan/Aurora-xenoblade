@@ -117,6 +117,8 @@ extern "C" {
 /** Sets how strong AURORA_LIGHT_RELIEF and AURORA_LIGHT_METAL are. Followed by the six f32 of AuroraSurface. */
 #define GX_AURORA_SET_SURFACE 0x004F
 #define GX_AURORA_SET_DULL_BALL 0x006F
+/** Sets which variant of replaced textures subsequent draws use. Followed by a u8. */
+#define GX_AURORA_SET_TEXTURE_VARIANT 0x0044
 
 /**
  * Asynchronous readback of EFB points.
@@ -235,6 +237,12 @@ typedef struct AuroraSurface {
   f32 shade; /**< How dark the shadows in that depth are */
   f32 shine; /**< How bright the highlights on metal are */
 } AuroraSurface;
+
+/**
+ * Sets the variant of replaced textures for all future draws, see aurora::texture::register_replacement_variant.
+ * Defaults to 0, the replacements themselves.
+ */
+void AuroraSetTextureVariant(u8 variant);
 
 /**
  * For all future draws with AURORA_LIGHT_RELIEF or AURORA_LIGHT_METAL. In the normals of

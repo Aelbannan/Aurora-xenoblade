@@ -3928,3 +3928,14 @@ TEST_F(GXFifoTest, Composite_TevSetup) {
   EXPECT_EQ(g_gxState.tevStages[0].colorPass.d, GX_CC_TEXC);
   EXPECT_EQ(g_gxState.tevStages[0].alphaPass.d, GX_CA_TEXA);
 }
+
+TEST_F(GXFifoTest, TextureVariantIsSetInOrder) {
+  AuroraSetTextureVariant(1);
+  GXSetNumTevStages(2);
+  const auto bytes = flush_and_capture();
+  reset_gx_state();
+  decode_fifo(bytes);
+
+  EXPECT_EQ(g_gxState.textureVariant, 1u);
+  EXPECT_EQ(g_gxState.numTevStages, 2u); // it takes no more than its own bytes
+}

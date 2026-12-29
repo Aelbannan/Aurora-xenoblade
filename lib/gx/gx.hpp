@@ -424,6 +424,7 @@ struct GXState {
   bool drawsBlocking = false;
   u8 lightOptions = 0; // AuroraLightOption flags
   SurfaceStrength surface;
+  u8 textureVariant = 0;
   std::array<gfx::TextureBind, MaxTextures> textures;
   u16 lastVtxSize = 0;
   GXVtxFmt lastVtxFmt = GX_MAX_VTXFMT;

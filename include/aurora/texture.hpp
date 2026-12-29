@@ -85,6 +85,10 @@ ReplacementRegistration register_virtual_replacement(std::string_view path, Virt
 
 ReplacementRegistration register_replacement(ReplacementKey key, RawTextureReplacement replacement,
                                              ReplacementOptions options = {});
+/// Other pixels for a replacement, for the draws after AuroraSetTextureVariant(variant). They last as long as the
+/// replacement and, like its own, have to stay valid until then. Variants start at 1.
+bool register_replacement_variant(const ReplacementRegistration& registration, uint8_t variant,
+                                  RawTextureReplacement replacement);
 void unregister_replacement(const ReplacementRegistration& registration);
 void unregister_replacements(std::span<const ReplacementRegistration> registrations);
 void unregister_replacements(const ReplacementGroup& group);

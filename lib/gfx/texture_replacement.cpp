@@ -134,6 +134,13 @@ struct ReplacementKeyHash {
 std::mutex s_registryMutex;
 absl::flat_hash_map<ReplacementKey, std::vector<ReplacementEntry>, ReplacementKeyHash> s_entriesByKey;
 absl::flat_hash_map<ReplacementKey, SelectedCache, ReplacementKeyHash> s_cacheByKey;
+// By the ID of the replacement
+struct Variant {
+  uint8_t number = 0;
+  ReplacementEntry entry;
+  gfx::TextureHandle handle; // from its first use on
+};
+absl::flat_hash_map<uint64_t, std::vector<Variant>> s_variants;
 absl::flat_hash_set<uint64_t> s_failedIds;
 absl::flat_hash_set<TextureSourceKey, SourceKeyHash> s_reportedMisses;
 std::list<ReplacementKey> s_replacementLru;
@@ -1324,6 +1331,7 @@ bool unregister_replacement_locked(const ReplacementRegistration& registration,
     --s_sourceEntryCount;
   }
   s_failedIds.erase(registration.id);
+  s_variants.erase(registration.id);
   erase_cache_locked(registration.key);
   entries.erase(entry);
   if (entries.empty()) {
@@ -1340,6 +1348,7 @@ void clear_replacement_runtime_state_locked(std::vector<std::shared_ptr<VirtualR
     }
   }
   s_entriesByKey.clear();
+  s_variants.clear();
   s_cacheByKey.clear();
   s_failedIds.clear();
   s_reportedMisses.clear();
@@ -1507,6 +1516,33 @@ ReplacementRegistration register_replacement(ReplacementKey key, RawTextureRepla
   return registration;
 }
 
+bool register_replacement_variant(const ReplacementRegistration& registration, uint8_t variant,
+                                  RawTextureReplacement replacement) {
+  if (variant == 0 || replacement.bytes.empty() || replacement.width == 0 || replacement.height == 0 ||
+      replacement.mipCount == 0) {
+    return false;
+  }
+  std::lock_guard lk(s_registryMutex);
+  if (find_entry_locked(registration.key, registration.id) == nullptr) {
+    return false;
+  }
+  auto& variants = s_variants[registration.id];
+  std::erase_if(variants, [variant](const Variant& other) { return other.number == variant; });
+  variants.push_back({.number = variant,
+                      .entry = {
+                          .id = registration.id,
+                          .kind = EntryKind::Raw,
+                          .bytes = replacement.bytes,
+                          .width = replacement.width,
+                          .height = replacement.height,
+                          .mipCount = replacement.mipCount,
+                          .gxFormat = replacement.gxFormat,
+                          .label = std::string(replacement.label),
+                      }});
+  gx::texture::invalidate_bindings();
+  return true;
+}
+
 void unregister_replacement(const ReplacementRegistration& registration) {
   if (registration.id == 0) {
     return;
@@ -1557,6 +1593,7 @@ void unregister_replacements(const ReplacementKey& key) {
         cancel_virtual_entry_locked(entry, waitStates);
         cancel_queued_jobs(entry.id);
         s_failedIds.erase(entry.id);
+        s_variants.erase(entry.id);
       }
       erase_cache_locked(key);
       s_entriesByKey.erase(it);
@@ -1843,6 +1880,23 @@ std::optional<ReplacementResult> find_source_replacement(const GXTexObj_& obj,
     return std::nullopt;
   }
   return find_source_replacement_locked(obj, sourceKey);
+}
+
+TextureHandle find_variant(uint64_t replacementId, uint8_t variant) noexcept {
+  std::lock_guard lk(s_registryMutex);
+  const auto variants = s_variants.find(replacementId);
+  if (variants == s_variants.end()) {
+    return {};
+  }
+  const auto found = std::find_if(variants->second.begin(), variants->second.end(),
+                                  [variant](const Variant& other) { return other.number == variant; });
+  if (found == variants->second.end()) {
+    return {};
+  }
+  if (!found->handle) {
+    found->handle = create_raw_texture_handle(found->entry);
+  }
+  return found->handle;
 }
 
 bool should_build_source_key() noexcept {

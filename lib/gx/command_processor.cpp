@@ -744,6 +744,12 @@ void handle_aurora(ByteReader& reader) noexcept {
       g_gxState.surface.dullBall[i] = reader.read<f32>();
     }
     g_gxState.dirty |= DirtyUniform;
+  } else if (subCmd == GX_AURORA_SET_TEXTURE_VARIANT) {
+    const u8 variant = reader.read<u8>();
+    if (g_gxState.textureVariant != variant) {
+      g_gxState.textureVariant = variant;
+      texture::invalidate_bindings();
+    }
   } else if (subCmd == GX_AURORA_LOAD_COPY_SRC) {
     const s32 left = reader.read<s32>();
     const s32 top = reader.read<s32>();

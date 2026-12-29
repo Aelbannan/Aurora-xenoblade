@@ -185,6 +185,25 @@ void render_pass(const wgpu::RenderPassEncoder& pass, FramePacket& frame, Render
 #endif
 }
 
+// The names of the custom draws tell one part of the picture from the next.
+std::string timing_name(const RenderPass& pass) {
+  if (!pass.timingName.empty()) {
+    return pass.timingName;
+  }
+  std::string name = pass.label;
+  std::vector<DrawTypeId> seen;
+  for (const auto& command : pass.commands) {
+    if (command.type != CommandType::CustomDraw ||
+        std::find(seen.begin(), seen.end(), command.data.customDraw.type) != seen.end()) {
+      continue;
+    }
+    name += seen.empty() ? ": " : " + ";
+    name += runtime_draw_type_label(command.data.customDraw.type);
+    seen.push_back(command.data.customDraw.type);
+  }
+  return name;
+}
+
 void render(wgpu::CommandEncoder& cmd, FramePacket& frame, RenderPass& passInfo, uint32_t passIndex) {
   ZoneScoped;
   if (!passInfo.sealed) {
@@ -242,7 +261,8 @@ void render(wgpu::CommandEncoder& cmd, FramePacket& frame, RenderPass& passInfo,
       .colorAttachmentCount = passInfo.colorAttachmentCount,
       .colorAttachments = attachments.data(),
       .depthStencilAttachment = depthStencilAttachmentPtr,
-      .timestampWrites = webgpu::gpu_prof::pass_writes(label),
+      .timestampWrites =
+          webgpu::gpu_prof::is_recording() ? webgpu::gpu_prof::pass_writes(timing_name(passInfo)) : nullptr,
   };
 
   auto pass = cmd.BeginRenderPass(&renderPassDescriptor);

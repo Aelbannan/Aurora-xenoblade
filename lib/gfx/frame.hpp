@@ -24,6 +24,7 @@ struct RegisteredEncoderTaskType {
 };
 
 std::optional<RegisteredDrawType> find_runtime_draw_type(DrawTypeId id);
+std::string runtime_draw_type_label(DrawTypeId id);
 std::optional<RegisteredEncoderTaskType> find_runtime_encoder_task_type(EncoderTaskId id);
 
 } // namespace aurora::gfx::detail

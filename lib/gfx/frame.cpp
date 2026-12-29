@@ -358,6 +358,12 @@ Resources& resources() noexcept { return g_resources; }
 
 const wgpu::Buffer& staging_buffer(size_t slot) { return g_stagingBuffers[slot]; }
 
+std::string runtime_draw_type_label(DrawTypeId id) {
+  std::lock_guard lock{g_runtimeTypeMutex};
+  const auto* slot = find_runtime_draw_type_locked(id);
+  return slot != nullptr ? slot->label : std::string{};
+}
+
 std::optional<RegisteredDrawType> find_runtime_draw_type(DrawTypeId id) {
   std::lock_guard lock{g_runtimeTypeMutex};
   const auto* slot = find_runtime_draw_type_locked(id);
@@ -773,6 +779,7 @@ void end_frame(EndFrameCallback callback) {
     g_lastDrawBufferNeed.store(g_resources.stats.drawBufferShare * static_cast<float>(sizes.scale),
                                std::memory_order_relaxed);
     if (callback) {
+      const webgpu::gpu_prof::EncodeTimer timer;
       callback(encoder, std::move(afterSubmitCallbacks));
     }
     for (const auto& request : packet.presents) {

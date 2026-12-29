@@ -3,6 +3,8 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <string>
+#include <vector>
 
 #include <webgpu/webgpu_cpp.h>
 
@@ -225,6 +227,32 @@ bool create_pass(uint32_t width, uint32_t height);
 
 /// True while an offscreen pass (create_pass or GXCreateFrameBuffer) is open.
 bool is_offscreen() noexcept;
+
+/// How long the GPU was busy with one pass, not counting what it was still doing for the passes before it. The times of
+/// a frame therefore add up to its total, although GPUs work on several passes at once.
+struct PassTime {
+  std::string name;
+  double ms = 0.0;
+};
+struct FrameTime {
+  std::vector<PassTime> passes; // in the order they were encoded
+  double gpuMs = 0.0;
+};
+struct Timings {
+  std::vector<FrameTime> frames;
+  double encodeMs = 0.0; // CPU time of the render worker for encoding and submitting
+};
+
+/// Whether the device can time passes. Without that, Timings only has encodeMs.
+bool can_time_gpu() noexcept;
+/// Off by default, when nothing is measured. Takes effect with the next frame.
+void set_timing(bool enabled) noexcept;
+/// What has been measured since the last call. The GPU's times arrive some frames late.
+Timings take_timings();
+/// Names the open pass for the timings. Without a name it has those of its custom draws.
+void name_pass(const char* name);
+/// For the timestampWrites of a pass that an encoder task begins, right before it does. Null while nothing is measured.
+const wgpu::PassTimestampWrites* time_pass(const char* name);
 
 /// Increments on aurora_end_frame.
 uint32_t current_frame() noexcept;

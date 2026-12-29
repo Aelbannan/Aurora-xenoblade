@@ -18,6 +18,7 @@
 #ifdef AURORA_ENABLE_RMLUI
 #include "../rmlui/pipeline.hpp"
 #endif
+#include "../webgpu/gpu_prof.hpp"
 #include "../window.hpp"
 
 #include <array>
@@ -437,6 +438,7 @@ void enqueue_pass(FramePacket& frame, uint32_t passIndex);
 void resume_pass_loading(const RenderPass& prevPass) {
   RenderPass newPass{
       .label = pass_label(g_recorder.inOffscreen ? "Offscreen" : "EFB"),
+      .timingName = g_recorder.inOffscreen ? prevPass.timingName : std::string{},
       .colorAttachments = prevPass.colorAttachments,
       .colorAttachmentCount = prevPass.colorAttachmentCount,
       .depthStencilView = prevPass.depthStencilView,
@@ -560,6 +562,7 @@ void enqueue_op(FramePacket& frame, uint32_t opIndex) {
         op.readbackTask == nullptr && op.resampleTask == nullptr) {
       return;
     }
+    const webgpu::gpu_prof::EncodeTimer timer;
     encode_op(packet->encoder, *packet, op);
   });
 }
@@ -1195,6 +1198,12 @@ bool create_pass(uint32_t width, uint32_t height) {
 
   begin_offscreen(width, height);
   return true;
+}
+
+void name_pass(const char* name) {
+  if (g_recorder.active() && g_recorder.currentRenderPass != UINT32_MAX) {
+    current_render_passes()[g_recorder.currentRenderPass].timingName = name;
+  }
 }
 
 bool present_to(PresentTargetId id) {

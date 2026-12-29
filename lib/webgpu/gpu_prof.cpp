@@ -3,11 +3,11 @@
 #include "../internal.hpp"
 #include "gpu.hpp"
 
+#include <aurora/gfx.hpp>
 #include <tracy/Tracy.hpp>
-
 #ifdef TRACY_ENABLE
-
 #include <tracy/TracyC.h>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -15,6 +15,7 @@
 #include <bitset>
 #include <chrono>
 #include <cstring>
+#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
@@ -72,8 +73,19 @@ struct TimestampBounds {
   bool valid() const { return begin != 0 && end > begin; }
 };
 
-bool g_enabled = false;
-bool g_timestampsEnabled = false;
+#ifdef TRACY_ENABLE
+constexpr bool HasTracy = true;
+#else
+constexpr bool HasTracy = false;
+#endif
+constexpr size_t MaxFrames = 240; // that wait for take_timings
+
+bool g_enabled = false;           // the device can do it
+bool g_timestampsEnabled = false; // outside of passes too, which Dawn only allows without validation
+std::atomic<bool> g_isWanted{false};
+std::mutex g_timingsMutex;
+gfx::Timings g_timings;
+uint64_t g_lastTimedEnd = 0;
 wgpu::QuerySet g_querySet;
 wgpu::Buffer g_resolveBuffer;
 std::array<Slot, RingDepth> g_slots;
@@ -83,10 +95,12 @@ bool g_frameActive = false;
 bool g_framePending = false;
 uint32_t g_zoneCount = 0;
 
+#ifdef TRACY_ENABLE
 bool g_contextEmitted = false;
 uint16_t g_queryId = 0;
 uint64_t g_lastEmittedTs = 0;
 uint64_t g_lastFrameEnd = 0;
+#endif
 
 int64_t now_ns() {
   return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
@@ -107,6 +121,7 @@ const char* intern_name(std::string_view name) {
   return stable;
 }
 
+#ifdef TRACY_ENABLE
 // tracy::GpuContextType not exposed through TracyC.h
 uint8_t tracy_context_type(wgpu::BackendType backend) {
   switch (backend) {
@@ -179,12 +194,7 @@ TimestampBounds event_bounds(const Slot& slot, const uint64_t* ts) {
   return bounds;
 }
 
-void emit_frame(Slot& slot) {
-  const auto* ts = static_cast<const uint64_t*>(slot.readback.GetConstMappedRange(0, ReadbackSize));
-  if (ts == nullptr) {
-    return;
-  }
-
+void emit_frame(Slot& slot, const uint64_t* ts) {
   // Prefer recorded work bounds. Some backends expose encoder timestamps but
   // report startup/epoch values that are not stable enough to anchor Tracy's
   // GPU context, while pass timestamps are already what the emitted zones use.
@@ -279,6 +289,52 @@ void emit_frame(Slot& slot) {
   TracyPlot("aurora: gpuPasses", int64_t(slot.passCount));
 }
 
+#endif // TRACY_ENABLE
+
+// For take_timings
+void keep_frame(const Slot& slot, const uint64_t* ts) {
+  gfx::FrameTime frame;
+  uint64_t done = std::exchange(g_lastTimedEnd, 0);
+  for (const auto& event : slot.events) {
+    if (event.kind != EventKind::PassBegin) {
+      continue;
+    }
+    const uint64_t begin = ts[event.query], end = ts[event.query + 1];
+    // Not written, or only one of them
+    if (begin == 0 || end <= begin || end - begin >= SaneFrameGapNs) {
+      continue;
+    }
+    // Nothing was measured for a while, or the GPU's clock began anew
+    if (end > done + SaneFrameGapNs || end + SaneFrameGapNs < done) {
+      done = 0;
+    }
+    // A GPU begins with a pass while it still works on others
+    const uint64_t from = std::max(begin, done);
+    const double ms = end > from ? static_cast<double>(end - from) * 1e-6 : 0.0;
+    frame.passes.push_back({event.name, ms});
+    frame.gpuMs += ms;
+    done = std::max(done, end);
+  }
+  g_lastTimedEnd = done;
+  std::lock_guard lock{g_timingsMutex};
+  if (g_timings.frames.size() < MaxFrames) {
+    g_timings.frames.push_back(std::move(frame));
+  }
+}
+
+void read_frame(Slot& slot) {
+  const auto* ts = static_cast<const uint64_t*>(slot.readback.GetConstMappedRange(0, ReadbackSize));
+  if (ts == nullptr) {
+    return;
+  }
+  if (g_isWanted) {
+    keep_frame(slot, ts);
+  }
+#ifdef TRACY_ENABLE
+  emit_frame(slot, ts);
+#endif
+}
+
 Slot& record_slot() { return g_slots[g_recordSlot]; }
 
 uint32_t alloc_zone() {
@@ -287,15 +343,8 @@ uint32_t alloc_zone() {
   }
   return g_zoneCount++;
 }
-} // namespace
 
-void initialize() {
-  g_enabled = g_device.HasFeature(wgpu::FeatureName::TimestampQuery);
-  if (!g_enabled) {
-    Log.info("Timestamp queries unsupported; GPU profiling disabled");
-    return;
-  }
-  g_timestampsEnabled = true; // TODO: check if allow_unsafe_apis enabled?
+void create_buffers() {
   constexpr wgpu::QuerySetDescriptor querySetDescriptor{
       .label = "GPU profiler timestamps",
       .type = wgpu::QueryType::Timestamp,
@@ -321,6 +370,20 @@ void initialize() {
   g_recordSlot = 0;
   g_emitSlot = 0;
   g_framePending = false;
+}
+} // namespace
+
+void initialize() {
+  g_enabled = g_device.HasFeature(wgpu::FeatureName::TimestampQuery);
+  if (!g_enabled) {
+    Log.info("Timestamp queries unsupported; GPU profiling disabled");
+    return;
+  }
+  if constexpr (!HasTracy) {
+    return; // until somebody wants to know
+  }
+  g_timestampsEnabled = true; // TODO: check if allow_unsafe_apis enabled?
+  create_buffers();
   TracyPlotConfig("aurora: gpuFrameMs", tracy::PlotFormatType::Number, false, true, 0);
   TracyPlotConfig("aurora: gpuIdleMs", tracy::PlotFormatType::Number, false, true, 0);
   TracyPlotConfig("aurora: gpuPasses", tracy::PlotFormatType::Number, true, true, 0);
@@ -340,15 +403,19 @@ void shutdown() {
   g_timestampsEnabled = false;
   g_frameActive = false;
   g_framePending = false;
+  g_isWanted = false;
 }
 
 void frame_begin(const wgpu::CommandEncoder& encoder) {
-  if (!g_enabled) {
+  g_frameActive = false;
+  if (!g_enabled || (!HasTracy && !g_isWanted)) {
     return;
+  }
+  if (g_querySet == nullptr) {
+    create_buffers();
   }
   auto& slot = record_slot();
   if (slot.state != SlotState::Free) {
-    g_frameActive = false;
     return;
   }
   slot.state = SlotState::Recording;
@@ -389,7 +456,7 @@ void frame_end() {
 }
 
 void after_submit() {
-  if (!g_enabled) {
+  if (g_querySet == nullptr) {
     return;
   }
   if (g_framePending) {
@@ -412,7 +479,7 @@ void after_submit() {
     auto& slot = g_slots[g_emitSlot];
     const auto state = slot.state.load(std::memory_order_acquire);
     if (state == SlotState::Mapped) {
-      emit_frame(slot);
+      read_frame(slot);
       slot.readback.Unmap();
     } else if (state != SlotState::Failed) {
       break;
@@ -443,6 +510,22 @@ const wgpu::PassTimestampWrites* pass_writes(std::string_view name) {
   return &out;
 }
 
+bool is_recording() noexcept { return g_frameActive; }
+
+EncodeTimer::EncodeTimer() : m_isOn{g_isWanted} {
+  if (m_isOn) {
+    m_start = std::chrono::steady_clock::now();
+  }
+}
+
+EncodeTimer::~EncodeTimer() {
+  if (m_isOn) {
+    const std::chrono::duration<double, std::milli> time = std::chrono::steady_clock::now() - m_start;
+    std::lock_guard lock{g_timingsMutex};
+    g_timings.encodeMs += time.count();
+  }
+}
+
 Zone::Zone(const wgpu::CommandEncoder& encoder, std::string_view name) {
   if (!g_timestampsEnabled) {
     return;
@@ -467,17 +550,17 @@ Zone::~Zone() {
 
 } // namespace aurora::webgpu::gpu_prof
 
-#else
+namespace aurora::gfx {
+using namespace webgpu::gpu_prof;
 
-namespace aurora::webgpu::gpu_prof {
-void initialize() {}
-void shutdown() {}
-void frame_begin(const wgpu::CommandEncoder&) {}
-void frame_end() {}
-void after_submit() {}
-const wgpu::PassTimestampWrites* pass_writes(std::string_view) { return nullptr; }
-Zone::Zone(const wgpu::CommandEncoder&, std::string_view) {}
-Zone::~Zone() = default;
-} // namespace aurora::webgpu::gpu_prof
+bool can_time_gpu() noexcept { return webgpu::gpu_prof::g_enabled; }
 
-#endif
+void set_timing(bool enabled) noexcept { g_isWanted = enabled; }
+
+Timings take_timings() {
+  std::lock_guard lock{g_timingsMutex};
+  return std::exchange(g_timings, {});
+}
+
+const wgpu::PassTimestampWrites* time_pass(const char* name) { return pass_writes(name); }
+} // namespace aurora::gfx

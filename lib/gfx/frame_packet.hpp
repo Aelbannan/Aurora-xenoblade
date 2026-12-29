@@ -81,6 +81,7 @@ struct RenderPass {
   };
 
   std::string label;
+  std::string timingName; // of name_pass
   std::array<ColorAttachment, MaxColorAttachments> colorAttachments;
   uint32_t colorAttachmentCount = 0;
   wgpu::TextureView depthStencilView;

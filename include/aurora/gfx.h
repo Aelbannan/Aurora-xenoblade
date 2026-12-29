@@ -38,6 +38,11 @@ void aurora_reserve_draw_buffers(uint32_t scale);
 
 void aurora_enable_vsync(bool enabled);
 
+// Whether aurora_end_frame presents to the window, until this is called again. If not, the frame is drawn as always, and
+// in the same size, but the window keeps its last picture. That saves waiting for the window: on some systems it takes no
+// more than one picture for each refresh of the screen.
+void aurora_enable_present(bool enabled);
+
 #ifdef __cplusplus
 }
 #endif

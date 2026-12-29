@@ -22,6 +22,7 @@
 #include "../window.hpp"
 
 #include <array>
+#include <atomic>
 #include <cstring>
 #include <new>
 #include <optional>
@@ -707,6 +708,10 @@ void begin_recording(FramePacket& packet, size_t frameSlot) {
   push_command(CommandType::SetScissor, Command::Data{.setScissor = g_recorder.cachedScissor});
 }
 
+static std::atomic_bool g_presentEnabled = true;
+
+void enable_present(bool enabled) noexcept { g_presentEnabled.store(enabled, std::memory_order_relaxed); }
+
 webgpu::TextureWithSampler xfb_present_source() {
   return g_xfb.view ? g_xfb : current_frame_packet().efb.present_source();
 }
@@ -714,7 +719,7 @@ webgpu::TextureWithSampler xfb_present_source() {
 void record_xfb_present(imgui::DrawData drawData, wgpu::BindGroup rmlBindGroup, bool rmlOverlay) {
   auto& frame = current_frame_packet();
   const auto& efb = frame.efb;
-  if (!efb.xfb.state) {
+  if (!efb.xfb.state || !g_presentEnabled.load(std::memory_order_relaxed)) {
     return;
   }
 
@@ -762,6 +767,7 @@ RecordedFrame end_recording() {
 }
 
 void shutdown_recording() {
+  g_presentEnabled.store(true, std::memory_order_relaxed);
   for (auto& pool : g_passSnapshotPools) {
     pool = {};
   }

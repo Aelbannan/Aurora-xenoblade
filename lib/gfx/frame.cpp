@@ -841,4 +841,5 @@ float calculate_fps() noexcept {
 
 const AuroraStats* aurora_get_stats() { return &aurora::gfx::detail::resources().stats; }
 void aurora_reserve_draw_buffers(uint32_t scale) { aurora::gfx::reserve_draw_buffers(scale); }
+void aurora_enable_present(bool enabled) { aurora::gfx::detail::enable_present(enabled); }
 float aurora_get_fps() { return aurora::gfx::calculate_fps(); }

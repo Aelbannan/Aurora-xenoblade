@@ -37,7 +37,8 @@ void begin_pipeline_frame();
 void end_pipeline_frame();
 void rebuild_pipeline_cache();
 // AuroraLightOption flags, by what is drawn
-struct LightOptions {
+// Four bytes, as processors store no three at once: std::atomic would need libatomic on Linux.
+struct alignas(4) LightOptions {
   uint8_t models = 0;
   uint8_t scenery = 0;
   uint8_t metalModels = 0; // for all models, as nothing tells which are of metal

@@ -42,6 +42,7 @@ constexpr const char* InitialPipelineCacheName = "initial_pipeline_cache.db";
 constexpr const char* SdlVfsName = "aurora_pipeline_cache_sdl_vfs";
 
 // See precompile_light_options
+static_assert(sizeof(LightOptions) == 4);
 static std::atomic<LightOptions> g_wantedLightOptions = LightOptions{};
 static LightOptions g_precompiledLightOptions;
 

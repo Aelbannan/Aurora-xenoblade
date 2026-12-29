@@ -219,10 +219,11 @@ typedef enum _AuroraLightOption {
 void AuroraSetLightOptions(u8 options);
 
 /**
- * Tells which AuroraLightOption flags draws of models are going to use. In the background, compiles pipelines with them
- * for all known pipelines that light a model, so that they are ready before their first draw. 0 compiles nothing.
+ * Tells which AuroraLightOption flags draws of models and of scenery are going to use. In the background, compiles
+ * pipelines with them for all known pipelines that can light one, so that they are ready before their first draw.
+ * Compiles nothing for a kind whose flags are 0.
  */
-void AuroraPrecompileLightOptions(u8 options);
+void AuroraPrecompileLightOptions(u8 models, u8 scenery);
 
 /**
  * Sets the actual render viewport in native framebuffer coordinates.

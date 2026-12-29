@@ -468,7 +468,12 @@ void populate_pipeline_config(PipelineConfig& config, GXPrimitive primitive, GXV
   }
   if (g_gxState.lightOptions != 0 && config.shaderConfig.lineMode == 0 &&
       std::ranges::any_of(config.shaderConfig.colorChannels, &ColorChannelConfig::lightingEnabled)) {
-    config.shaderConfig.pixelLighting = (g_gxState.lightOptions & AURORA_LIGHT_PER_PIXEL) != 0;
+    // Without any of these, the light is the same on the whole triangle
+    const auto varies = [](const ColorChannelConfig& cc) {
+      return cc.lightingEnabled && (cc.diffFn != GX_DF_NONE || cc.attnFn != GX_AF_NONE || cc.ambSrc == GX_SRC_VTX);
+    };
+    config.shaderConfig.pixelLighting = (g_gxState.lightOptions & AURORA_LIGHT_PER_PIXEL) != 0 &&
+                                        std::ranges::any_of(config.shaderConfig.colorChannels, varies);
     config.shaderConfig.softHighlights = (g_gxState.lightOptions & AURORA_LIGHT_SOFT_HIGHLIGHTS) != 0;
   }
   for (u8 i = 0; i < g_gxState.numTexGens; ++i) {

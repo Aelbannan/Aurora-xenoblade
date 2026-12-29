@@ -12,16 +12,31 @@
 
 namespace aurora::gx {
 
-std::optional<PipelineConfig> with_light_options(const PipelineConfig& config, u8 options) {
+// Color by the first channel alone, with lights that depend on the normal
+static bool has_lit_color(const ShaderConfig& shader) {
+  const auto& channels = shader.colorChannels;
+  return shader.lineMode == 0 && channels[0].lightingEnabled && channels[0].ambSrc == GX_SRC_REG &&
+         channels[0].diffFn == GX_DF_CLAMP && !channels[1].lightingEnabled && !channels[3].lightingEnabled;
+}
+
+bool can_light_model(const PipelineConfig& config) {
   const auto& shader = config.shaderConfig;
-  const auto& color = shader.colorChannels[0];
+  return has_lit_color(shader) && shader.colorChannels[0].matSrc == GX_SRC_VTX &&
+         shader.colorChannels[0].attnFn == GX_AF_SPOT && shader.colorChannels[1].matSrc == GX_SRC_REG &&
+         !shader.colorChannels[2].lightingEnabled;
+}
+
+bool can_light_scenery(const PipelineConfig& config) {
+  const auto& shader = config.shaderConfig;
+  // While it fades, its alpha is lit too, but only by the ambient color
   const auto& alpha = shader.colorChannels[2];
-  if (options == 0 || shader.lineMode != 0 || !color.lightingEnabled ||
-      color.matSrc != GX_SRC_VTX || color.ambSrc != GX_SRC_REG || color.diffFn != GX_DF_CLAMP ||
-      color.attnFn != GX_AF_SPOT || alpha.lightingEnabled || shader.colorChannels[1].lightingEnabled ||
-      shader.colorChannels[1].matSrc != GX_SRC_REG || shader.colorChannels[3].lightingEnabled) {
-    return std::nullopt;
-  }
+  const bool hasEvenAlpha = !alpha.lightingEnabled || (alpha.ambSrc == GX_SRC_REG && alpha.diffFn == GX_DF_NONE &&
+                                                       alpha.attnFn == GX_AF_NONE);
+  return has_lit_color(shader) && hasEvenAlpha &&
+         (shader.colorChannels[0].attnFn == GX_AF_SPOT || shader.colorChannels[0].attnFn == GX_AF_NONE);
+}
+
+PipelineConfig with_light_options(const PipelineConfig& config, u8 options) {
   PipelineConfig result = config;
   result.shaderConfig.pixelLighting = (options & AURORA_LIGHT_PER_PIXEL) != 0;
   result.shaderConfig.softHighlights = (options & AURORA_LIGHT_SOFT_HIGHLIGHTS) != 0;

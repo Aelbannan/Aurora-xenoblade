@@ -62,7 +62,9 @@ void AuroraSetLightOptions(u8 options) {
   GX_WRITE_U8(options);
 }
 
-void AuroraPrecompileLightOptions(u8 options) { aurora::gfx::set_precompiled_light_options(options); }
+void AuroraPrecompileLightOptions(u8 models, u8 scenery) {
+  aurora::gfx::set_precompiled_light_options({.models = models, .scenery = scenery});
+}
 
 void GXSetViewportRender(f32 left, f32 top, f32 wd, f32 ht, f32 nearz, f32 farz) {
   GX_WRITE_AURORA(GX_AURORA_LOAD_VIEWPORT_RENDER);

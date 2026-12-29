@@ -475,6 +475,12 @@ void populate_pipeline_config(PipelineConfig& config, GXPrimitive primitive, GXV
     config.shaderConfig.pixelLighting = (g_gxState.lightOptions & AURORA_LIGHT_PER_PIXEL) != 0 &&
                                         std::ranges::any_of(config.shaderConfig.colorChannels, varies);
     config.shaderConfig.softHighlights = (g_gxState.lightOptions & AURORA_LIGHT_SOFT_HIGHLIGHTS) != 0;
+    if (config.shaderConfig.colorChannels[0].lightingEnabled && g_gxState.blendMode == GX_BM_NONE) {
+      // Not on what the texture cuts out: grass and leaves
+      config.shaderConfig.relief = !g_gxState.alphaCompare && (g_gxState.lightOptions & AURORA_LIGHT_RELIEF) != 0;
+      config.shaderConfig.metal = !g_gxState.alphaCompare && (g_gxState.lightOptions & AURORA_LIGHT_METAL) != 0;
+      config.shaderConfig.polished = (g_gxState.lightOptions & AURORA_LIGHT_POLISHED) != 0;
+    }
   }
   for (u8 i = 0; i < g_gxState.numTexGens; ++i) {
     config.shaderConfig.tcgs[i] = g_gxState.tcgs[i];

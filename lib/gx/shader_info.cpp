@@ -351,6 +351,10 @@ ShaderInfo build_shader_info(const ShaderConfig& config) noexcept {
   if (info.lightingEnabled) {
     // Lights + light state for all channels
     info.uniformSize += 16 + sizeof(Light) * GX::MaxLights;
+    if (config.relief || config.metal || config.polished) {
+      info.usesSurface = true;
+      info.uniformSize += sizeof(SurfaceStrength);
+    }
   }
   for (int i = 0; i < info.sampledColorChannels.size(); ++i) {
     if (info.sampledColorChannels.test(i)) {
@@ -526,6 +530,9 @@ static void fill_uniform(ByteBuffer& buf, const ShaderInfo& info) noexcept {
     // Light state for all channels
     for (int i = 0; i < 4; ++i) {
       buf.append<u32>(g_gxState.colorChannelState[i].lightMask.to_ulong());
+    }
+    if (info.usesSurface) {
+      buf.append(g_gxState.surface);
     }
   }
   for (int i = 0; i < info.sampledColorChannels.size(); ++i) {

@@ -40,6 +40,11 @@ PipelineConfig with_light_options(const PipelineConfig& config, u8 options) {
   PipelineConfig result = config;
   result.shaderConfig.pixelLighting = (options & AURORA_LIGHT_PER_PIXEL) != 0;
   result.shaderConfig.softHighlights = (options & AURORA_LIGHT_SOFT_HIGHLIGHTS) != 0;
+  // As in populate_pipeline_config
+  const bool isOpaque = !config.shaderConfig.alphaCompare && config.blendMode == GX_BM_NONE;
+  result.shaderConfig.relief = isOpaque && (options & AURORA_LIGHT_RELIEF) != 0;
+  result.shaderConfig.metal = isOpaque && (options & AURORA_LIGHT_METAL) != 0;
+  result.shaderConfig.polished = config.blendMode == GX_BM_NONE && (options & AURORA_LIGHT_POLISHED) != 0;
   return result;
 }
 

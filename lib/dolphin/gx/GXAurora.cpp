@@ -62,8 +62,26 @@ void AuroraSetLightOptions(u8 options) {
   GX_WRITE_U8(options);
 }
 
-void AuroraPrecompileLightOptions(u8 models, u8 scenery) {
-  aurora::gfx::set_precompiled_light_options({.models = models, .scenery = scenery});
+void AuroraSetSurface(AuroraSurface surface) {
+  GX_WRITE_AURORA(GX_AURORA_SET_SURFACE);
+  GX_WRITE_F32(surface.up[0]);
+  GX_WRITE_F32(surface.up[1]);
+  GX_WRITE_F32(surface.up[2]);
+  GX_WRITE_F32(surface.depth);
+  GX_WRITE_F32(surface.shade);
+  GX_WRITE_F32(surface.shine);
+}
+
+void AuroraSetDullBall(f32 x, f32 y, f32 z, f32 radius) {
+  GX_WRITE_AURORA(GX_AURORA_SET_DULL_BALL);
+  GX_WRITE_F32(x);
+  GX_WRITE_F32(y);
+  GX_WRITE_F32(z);
+  GX_WRITE_F32(radius);
+}
+
+void AuroraPrecompileLightOptions(u8 models, u8 scenery, u8 metalModels) {
+  aurora::gfx::set_precompiled_light_options({.models = models, .scenery = scenery, .metalModels = metalModels});
 }
 
 void GXSetViewportRender(f32 left, f32 top, f32 wd, f32 ht, f32 nearz, f32 farz) {

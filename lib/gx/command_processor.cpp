@@ -730,6 +730,20 @@ void handle_aurora(ByteReader& reader) noexcept {
       g_gxState.lightOptions = options;
       g_gxState.dirty |= DirtyPipeline;
     }
+  } else if (subCmd == GX_AURORA_SET_SURFACE) {
+    SurfaceStrength& surface = g_gxState.surface;
+    for (size_t i = 0; i < 4; ++i) {
+      surface.up[i] = reader.read<f32>();
+    }
+    for (size_t i = 0; i < 2; ++i) {
+      surface.strength[i] = reader.read<f32>();
+    }
+    g_gxState.dirty |= DirtyUniform;
+  } else if (subCmd == GX_AURORA_SET_DULL_BALL) {
+    for (size_t i = 0; i < 4; ++i) {
+      g_gxState.surface.dullBall[i] = reader.read<f32>();
+    }
+    g_gxState.dirty |= DirtyUniform;
   } else if (subCmd == GX_AURORA_LOAD_COPY_SRC) {
     const s32 left = reader.read<s32>();
     const s32 top = reader.read<s32>();

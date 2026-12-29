@@ -1195,6 +1195,9 @@ static void precompile_light_options(LightOptions options) {
         if (model) {
           variants.emplace_back(pipeline.firstFrameUsed, gx::with_light_options(*config, options.models));
         }
+        if (options.metalModels != 0 && gx::can_light_model(*config)) {
+          variants.emplace_back(pipeline.firstFrameUsed, gx::with_light_options(*config, options.metalModels));
+        }
         if (options.scenery != 0 && gx::can_light_scenery(*config) && !(model && options.scenery == options.models)) {
           variants.emplace_back(pipeline.firstFrameUsed, gx::with_light_options(*config, options.scenery));
         }
@@ -1213,8 +1216,8 @@ static void precompile_light_options(LightOptions options) {
       resolve_pipeline(ShaderType::GX, config, offscreen, PipelinePriority::Background);
     }
   }
-  Log.info("Precompiling {} pipelines with light options {} for models and {} for scenery", variants.size(),
-           options.models, options.scenery);
+  Log.info("Precompiling {} pipelines with light options {} for models, {} for scenery and {} for models of metal",
+           variants.size(), options.models, options.scenery, options.metalModels);
 }
 
 static void update_precompiled_light_options() {
@@ -1242,6 +1245,12 @@ void initialize_pipeline_cache() {
     for (unsigned i = 0; i < count; ++i) {
       g_pipelineThreads.emplace_back(pipeline_worker);
     }
+  }
+
+  // Changes the layout of the scene, for which all pipelines would have to be compiled again later
+  const LightOptions wanted = g_wantedLightOptions;
+  if ((wanted.scenery & AURORA_LIGHT_METAL) != 0 || wanted.metalModels != 0) {
+    webgpu::enable_normal_buffer();
   }
 
   const size_t loadedCount = load_pipeline_cache();

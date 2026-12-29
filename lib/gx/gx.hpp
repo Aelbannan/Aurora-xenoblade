@@ -65,7 +65,7 @@ constexpr u32 MaxIndTexMtxs = 3;
 constexpr u32 MaxVtxFmt = GX_MAX_VTXFMT;
 constexpr u32 MaxPnMtx = (GX_PNMTX9 / 3) + 1;
 constexpr u32 MaxIndexAttr = 12; // VA_POS -> VA_TEX7
-constexpr u32 MaxUniformSize = 3840;
+constexpr u32 MaxUniformSize = 4096;
 constexpr u32 XfRegCount = 0x58; // 0x1000-0x1057
 
 enum DirtyFlag : u8 {
@@ -305,6 +305,13 @@ inline bool operator==(const AttrArray& lhs, const AttrArray& rhs) {
 }
 inline bool operator!=(const AttrArray& lhs, const AttrArray& rhs) { return !(lhs == rhs); }
 
+// See AuroraSurface. As the shaders have it
+struct SurfaceStrength {
+  Vec4<float> up{0.f, 1.f, 0.f, 0.f}; // and the depth
+  Vec4<float> strength{0.f, 0.f, 0.f, 0.f}; // shade, shine
+  Vec4<float> dullBall{0.f, 0.f, 0.f, 0.f}; // and its radius
+};
+
 struct GXState {
   struct CopyTextureKey {
     const void* dest = nullptr;
@@ -416,6 +423,7 @@ struct GXState {
   // Cache state
   bool drawsBlocking = false;
   u8 lightOptions = 0; // AuroraLightOption flags
+  SurfaceStrength surface;
   std::array<gfx::TextureBind, MaxTextures> textures;
   u16 lastVtxSize = 0;
   GXVtxFmt lastVtxFmt = GX_MAX_VTXFMT;
@@ -509,7 +517,11 @@ struct ShaderConfig {
   u8 pixelLighting : 1 = false;
   u8 softHighlights : 1 = false;
   u8 pad1 : 3 = 0;
-  u8 pad2 = 0;
+  // See AuroraLightOption. Only for opaque surfaces with lighting and a texture
+  u8 relief : 1 = 0;
+  u8 metal : 1 = 0;
+  u8 polished : 1 = 0;
+  u8 pad2 : 5 = 0;
   std::array<AttrConfig, MaxVtxAttr> attrs;
   std::array<TevSwap, MaxTevSwap> tevSwapTable;
   std::array<TevStage, MaxTevStages> tevStages;
@@ -545,6 +557,7 @@ struct ShaderInfo {
   std::bitset<MaxIndTexMtxs> usedIndTexMtxs;
   u32 uniformSize = 0;
   bool usesFog : 1 = false;
+  bool usesSurface : 1 = false;
   bool lightingEnabled : 1 = false;
   u8 lineMode : 2 = 0;
 };

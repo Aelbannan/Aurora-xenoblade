@@ -871,6 +871,212 @@ auto lighting_func(const ShaderConfig& config, const ColorChannelConfig& cc, u8 
                      alpha ? "a"sv : ""sv);
 }
 
+// The texture that gives a surface its relief: what is painted dark lies lower. `relief_light` is what that changes of
+// the light, and `shine_light` what the surface reflects.
+struct SurfaceTexture {
+  int stage = -1;
+  int map = 0;
+  int coord = 0;
+};
+
+SurfaceTexture find_surface_texture(const ShaderConfig& config, const ShaderInfo& info) {
+  if ((!config.relief && !config.metal && !config.polished) || !info.sampledColorChannels.test(0) ||
+      config.attrs[GX_VA_NRM].attrType == GX_NONE) {
+    return {};
+  }
+  for (u32 i = 0; i < config.tevStageCount; ++i) {
+    const auto& stage = config.tevStages[i];
+    if (stage.texMapId < GX_MAX_TEXMAP && stage.texCoordId < GX_MAX_TEXCOORD &&
+        info.sampledTextures.test(stage.texMapId) && info.sampledTexCoords.test(stage.texCoordId) &&
+        config.tcgs[stage.texCoordId].src >= GX_TG_TEX0 && config.tcgs[stage.texCoordId].src <= GX_TG_TEX7) {
+      return {static_cast<int>(i), stage.texMapId, stage.texCoordId};
+    }
+  }
+  return {};
+}
+
+static std::string_view light_attenuation(const ColorChannelConfig& cc) {
+  return cc.attnFn == GX_AF_SPOT
+             ? "let cosine = max(0.0, dot(ldir, light.dir));\n"
+               "        let attn = max(0.0, dot(light.cos_att, vec3f(1.0, cosine, cosine * cosine)) / "
+               "dot(light.dist_att, vec3f(1.0, dist, dist * dist)));"sv
+             : "let attn = 1.0;"sv;
+}
+
+// Before the textures are read: how their coordinates change from pixel to pixel, and with relief a walk along
+// the view into the surface, whose dark parts lie lower. It moves all coordinates of the surface by the same way.
+std::string surface_depth_func(const ShaderConfig& config, const ShaderInfo& info, const SurfaceTexture& texture) {
+  std::string code =
+      "\n    let sf_pos_dx = dpdx(in.surface_pos);"
+      "\n    let sf_pos_dy = dpdy(in.surface_pos);"
+      "\n    let flat_nrm = select(vec3f(0.0, 0.0, 1.0), normalize(in.surface_nrm), "
+      "dot(in.surface_nrm, in.surface_nrm) > 1e-10);";
+  code += "\n    var relief_light = vec3f(1.0);";
+  std::string moves;
+  for (u32 i = 0; i < config.tcgs.size(); ++i) {
+    if (!info.sampledTexCoords.test(i)) {
+      continue;
+    }
+    code += fmt::format("\n    let tex{0}_dx = dpdx(tex{0}_uv);\n    let tex{0}_dy = dpdy(tex{0}_uv);", i);
+    if (config.tcgs[i].src >= GX_TG_TEX0 && config.tcgs[i].src <= GX_TG_TEX7) {
+      moves += fmt::format("\n        tex{0}_uv += (tex{0}_dx * sd_way.x + tex{0}_dy * sd_way.y) * sd_at;", i);
+    }
+  }
+  if (!config.relief) {
+    return code;
+  }
+  code += fmt::format(R"(
+    {{
+        let sd_view = normalize(-in.surface_pos);
+        let sd_facing = dot(flat_nrm, sd_view);
+        let sd_r1 = cross(sf_pos_dy, flat_nrm);
+        let sd_r2 = cross(flat_nrm, sf_pos_dx);
+        let sd_det = dot(sf_pos_dx, sd_r1);
+        let sd_uv_area = abs(tex{1}_dx.x * tex{1}_dy.y - tex{1}_dx.y * tex{1}_dy.x);
+        // How many meters the texture covers
+        let sd_length = sqrt(length(cross(sf_pos_dx, sf_pos_dy)) / max(sd_uv_area, 1e-14));
+        // Walls and ceilings get half: the edges of bricks and beams would bend, and tear where they are seen at an angle
+        let sd_ground = smoothstep(0.35, 0.75, dot(flat_nrm, ubuf.surface_up.xyz));
+        let sd_fade = (1.0 - smoothstep(14.0, 32.0, length(in.surface_pos))) *
+                      smoothstep(mix(0.15, 0.03, sd_ground), mix(0.6, 0.2, sd_ground), sd_facing);
+        let sd_depth = min(0.07 * sd_length, 0.17) * ubuf.surface_up.w * sd_fade * (0.5 + 0.5 * sd_ground);
+        if (sd_depth > 0.0005 && abs(sd_det) > 1e-14) {{
+            let sd_along = (flat_nrm * sd_facing - sd_view) / max(sd_facing, 0.3) * sd_depth;
+            // The way to the deepest point, in pixels of the screen
+            let sd_way = vec2f(dot(sd_r1, sd_along), dot(sd_r2, sd_along)) / sd_det;
+            let sd_uv_way = tex{1}_dx * sd_way.x + tex{1}_dy * sd_way.y;
+            let sd_size = vec2f(textureDimensions(tex{0}));
+            let sd_most = max(sd_size.x, sd_size.y);
+            // Without the finest strokes of the brush, which are no heights
+            let sd_lod = max(log2(sd_most / 128.0), 0.5 * log2(max(dot(tex{1}_dx * sd_size, tex{1}_dx * sd_size),
+                                                                  1e-8)));
+            let sd_luma = vec3f(0.3, 0.6, 0.1);
+            let sd_mean = dot(textureSampleLevel(tex{0}, tex{0}_samp, tex{1}_uv, max(log2(sd_most / 8.0), 0.0)).rgb, sd_luma);
+            // The middle height stays where the surface is
+            var sd_at = -0.5;
+            var sd_gap_before = 0.0;
+            for (var i = 0; i <= 12; i++) {{
+                let at = f32(i) / 12.0;
+                let height = dot(textureSampleLevel(tex{0}, tex{0}_samp, tex{1}_uv + sd_uv_way * (at - 0.5),
+                                                    max(sd_lod, 0.0)).rgb, sd_luma);
+                let gap = at - clamp(0.5 - 0.9 * (height - sd_mean) / (sd_mean + 0.1), 0.0, 1.0);
+                if (gap >= 0.0) {{
+                    sd_at = at - 0.5 - select(0.0, gap / max(gap - sd_gap_before, 1e-5) / 12.0, i > 0);
+                    break;
+                }}
+                sd_gap_before = gap;
+                sd_at = at - 0.5;
+            }}{2}
+
+            // Most of the light comes from here
+            var sd_all = {3};
+            var sd_sun = vec3f(0.0);
+            var sd_to_sun = vec3f(0.0);
+            for (var i = 0u; i < {4}u; i++) {{
+                if ((ubuf.lightState0 & (1u << i)) == 0u) {{ continue; }}
+                let light = ubuf.lights[i];
+                let to = light.pos - in.surface_pos;
+                let dist = length(to);
+                let ldir = to / dist;
+                {5}
+                let color = max(light.color.rgb, vec3f(0.0)) * attn * max(dot(ldir, flat_nrm), 0.0);
+                sd_all += color;
+                if (dot(color, sd_luma) > dot(sd_sun, sd_luma)) {{
+                    sd_sun = color;
+                    sd_to_sun = ldir;
+                }}
+            }}
+            // How deep this point is, from 0 to 1, and what is higher on the way to the light. The heights have no fine
+            // detail, so the shadows are soft and without grain
+            let sd_deep = clamp(0.5 - 0.9 * (dot(textureSampleLevel(tex{0}, tex{0}_samp, tex{1}_uv, max(sd_lod, 0.0)).rgb,
+                                                 sd_luma) - sd_mean) / (sd_mean + 0.1), 0.0, 1.0);
+            var sd_shadow = 0.0;
+            let sd_up = dot(sd_to_sun, flat_nrm);
+            if (sd_deep > 0.05 && sd_up > 0.02) {{
+                // A sun that is high would have almost no shadows
+                let sd_to = (sd_to_sun - flat_nrm * sd_up) / clamp(sd_up, 0.25, 0.5) * sd_depth * sd_deep;
+                let sd_ray = vec2f(dot(sd_r1, sd_to), dot(sd_r2, sd_to)) / sd_det;
+                let sd_uv_ray = tex{1}_dx * sd_ray.x + tex{1}_dy * sd_ray.y;
+                for (var i = 1; i <= 6; i++) {{
+                    let at = f32(i) / 7.0;
+                    let height = dot(textureSampleLevel(tex{0}, tex{0}_samp, tex{1}_uv + sd_uv_ray * at,
+                                                        max(sd_lod, 0.0)).rgb, sd_luma);
+                    let there = clamp(0.5 - 0.9 * (height - sd_mean) / (sd_mean + 0.1), 0.0, 1.0);
+                    sd_shadow = max(sd_shadow, (sd_deep * (1.0 - at) - there) * (1.0 - 0.5 * at));
+                }}
+            }}
+            let sd_strength = ubuf.surface_strength.x * sd_fade;
+            let sd_shaded = sd_sun * smoothstep(0.0, 0.16, sd_shadow) * 0.9;
+            relief_light = mix(vec3f(1.0), max(1.0 - sd_shaded / max(sd_all, vec3f(0.02)), vec3f(0.3)) *
+                                           (1.0 - 0.45 * smoothstep(0.4, 1.0, sd_deep)), sd_strength);
+        }}
+    }})",
+                      texture.map, texture.coord, moves,
+                      config.colorChannels[0].ambSrc == GX_SRC_REG ? "ubuf.cc0_amb.rgb"sv : "vec3f(0.3)"sv, GX::MaxLights,
+                      light_attenuation(config.colorChannels[0]));
+  return code;
+}
+
+// Highlights of the lights. What else metal reflects is drawn later.
+std::string surface_shine_func(const ShaderConfig& config, const SurfaceTexture& texture) {
+  if (!config.metal && !config.polished) {
+    return "\n    let shine_light = vec3f(0.0);";
+  }
+  std::string before, ofLight, after;
+  if (config.polished) {
+    // The black is like polished stone: dark, with small and very bright highlights
+    before = R"(
+    let sf_dark = 1.0 - smoothstep(0.10, 0.32, sf_most);
+    let sf_metal = 1.0 - smoothstep(0.75, 0.9, sf_hue) * smoothstep(0.2, 0.4, sf_most);
+    let sf_gold = (1.0 - sf_dark) * smoothstep(0.03, 0.11, (min(sf_color.r, sf_color.g) - sf_color.b) / max(sf_most, 0.02));)";
+    ofLight = R"(
+        let black = 4.4 * pow(mirrored, 130.0) + 0.45 * pow(mirrored, 30.0);
+        // The wide part has the color of the texture, so that the gold stays gold and what is painted on it still shows
+        let gold = 2.8 * pow(mirrored, 80.0) * sf_tint + 1.9 * pow(mirrored, 7.0) * sf_color;
+        // In the blue light of the night gold would look like silver
+        let brightest = max(color.r, max(color.g, color.b));
+        let is_cold = smoothstep(0.05, 0.3, (color.b - color.r) / max(brightest, 0.001));
+        let warm = mix(color, brightest * vec3f(0.85, 0.62, 0.32), is_cold * sf_gold);
+        shine_light += warm * lit * mix(gold, vec3f(black), sf_dark);)";
+    after = R"(
+    let sf_is_dull = distance(in.surface_pos, ubuf.surface_dull_ball.xyz) < ubuf.surface_dull_ball.w;
+    // Gold must not burn out to white
+    shine_light /= 1.0 + 0.9 * (1.0 - sf_dark) * max(shine_light.r, max(shine_light.g, shine_light.b));
+    shine_light *= select(ubuf.surface_strength.y * sf_metal, 0.0, sf_is_dull);)";
+  } else {
+    before = R"(
+    // Rust and paint are duller than bare metal
+    let sf_gloss = 1.76 * ubuf.surface_strength.y * (0.35 + 0.65 * smoothstep(0.02, 0.5, dot(sf_color, vec3f(0.3, 0.6, 0.1)))) *
+                   (1.0 - 0.75 * smoothstep(0.2, 0.7, sf_hue));)";
+    ofLight = "\n        shine_light += color * (sf_gloss * lit * pow(mirrored, 110.0));";
+    after = "\n    shine_light *= sf_tint / (1.0 + 1.2 * max(shine_light.r, max(shine_light.g, shine_light.b)));";
+  }
+  return fmt::format(R"(
+    let sf_uv = tex{1}_uv;
+    let sf_uv_dx = tex{1}_dx;
+    let sf_uv_dy = tex{1}_dy;
+    let sf_view = normalize(-in.surface_pos);
+    let sf_color = textureSampleGrad(tex{0}, tex{0}_samp, sf_uv, sf_uv_dx * 2.0, sf_uv_dy * 2.0).rgb;
+    let sf_most = max(sf_color.r, max(sf_color.g, sf_color.b));
+    let sf_hue = (sf_most - min(sf_color.r, min(sf_color.g, sf_color.b))) / max(sf_most, 0.02);
+    let sf_tint = mix(vec3f(1.0), sf_color / max(sf_most, 0.02), {2});{3}
+    var shine_light = vec3f(0.0);
+    for (var i = 0u; i < {4}u; i++) {{
+        if ((ubuf.lightState0 & (1u << i)) == 0u) {{ continue; }}
+        let light = ubuf.lights[i];
+        let to = light.pos - in.surface_pos;
+        let dist = length(to);
+        let ldir = to / dist;
+        {5}
+        let color = max(light.color.rgb, vec3f(0.0)) * attn;
+        let between = ldir + sf_view;
+        let mirrored = max(dot(between / max(length(between), 1e-4), flat_nrm), 0.0);
+        let lit = smoothstep(0.0, 0.2, dot(ldir, flat_nrm));{6}
+    }}{7})",
+                     texture.map, texture.coord, config.polished ? 0.85f : 0.5f, before, GX::MaxLights,
+                     light_attenuation(config.colorChannels[0]), ofLight, after);
+}
+
 absl::flat_hash_set<gfx::ShaderRef> s_seenShaders;
 } // namespace
 
@@ -1066,7 +1272,7 @@ std::string build_shader_source(const ShaderConfig& config, DstAlphaMode dstAlph
       "\n    let mv_nrm = select(nrm_tmp, normalize(nrm_tmp), dot(nrm_tmp, nrm_tmp) > 1e-10);",
       vtx_attr(config, GX_VA_NRM));
   const bool useNormalTarget = normalAttachment != UINT32_MAX && config.attrs[GX_VA_NRM].attrType != GX_NONE;
-  if ((useNormalTarget && !info.lightingEnabled) || EnableNormalVisualization) {
+  if (useNormalTarget || EnableNormalVisualization) {
     vtxOutAttrs += fmt::format("\n    @location({}) mv_nrm: vec3f,", vtxOutIdx++);
     vtxXfrAttrsPre += "\n    out.mv_nrm = mv_nrm;";
   }
@@ -1174,6 +1380,9 @@ std::string build_shader_source(const ShaderConfig& config, DstAlphaMode dstAlph
     lightState0a: u32,
     lightState1a: u32,)"""),
                                GX::MaxLights);
+    if (info.usesSurface) {
+      uniBufAttrs += "\n    surface_up: vec4f,\n    surface_strength: vec4f,\n    surface_dull_ball: vec4f,";
+    }
     uniformPre +=
         "\n"
         "struct Light {\n"
@@ -1356,6 +1565,10 @@ std::string build_shader_source(const ShaderConfig& config, DstAlphaMode dstAlph
       FATAL("unhandled indirect scale {}", underlying(s));
     }
   };
+  const SurfaceTexture surface = find_surface_texture(config, info);
+  if (surface.stage >= 0) {
+    fragmentFnPre += surface_depth_func(config, info, surface);
+  }
   for (int i = 0; i < info.usedIndStages.size(); ++i) {
     if (!info.usedIndStages.test(i)) {
       continue;
@@ -1550,9 +1763,34 @@ std::string build_shader_source(const ShaderConfig& config, DstAlphaMode dstAlph
       // No indirect texturing
       uvIn = fmt::format("tex{0}_uv", underlying(stage.texCoordId));
     }
+    if (surface.stage >= 0 && config.relief && uvIn == fmt::format("tex{0}_uv", underlying(stage.texCoordId))) {
+      // The moved coordinates jump at the edges of what lies higher
+      fragmentFnPre += fmt::format("\n    var sampled{0} = textureSampleGrad(tex{1}, tex{1}_samp, {2}, "
+                                   "tex{3}_dx * exp2(ubuf.tex{1}_size_bias.z), tex{3}_dy * exp2(ubuf.tex{1}_size_bias.z));",
+                                   i, underlying(stage.texMapId), uvIn, underlying(stage.texCoordId));
+      continue;
+    }
     fragmentFnPre +=
         fmt::format("\n    var sampled{0} = textureSampleBias(tex{1}, tex{1}_samp, {2}, ubuf.tex{1}_size_bias.z);", i,
                     underlying(stage.texMapId), uvIn);
+  }
+  if (surface.stage >= 0) {
+    vtxOutAttrs += fmt::format("\n    @location({}) surface_pos: vec3f,", vtxOutIdx++);
+    vtxOutAttrs += fmt::format("\n    @location({}) surface_nrm: vec3f,", vtxOutIdx++);
+    vtxXfrAttrs += "\n    out.surface_pos = mv_pos;\n    out.surface_nrm = mv_nrm;";
+    fragmentFnPre += surface_shine_func(config, surface);
+    if (config.metal) {
+      // Of the whole texture: bare spots in the rust would shine like puddles. Rust has much more red than blue
+      fragmentFnPre += fmt::format(R"(
+    var sf_whole = vec3f(0.0);
+    for (var i = 0; i < 9; i++) {{
+        let place = (vec2f(f32(i % 3), f32(i / 3)) + 0.5) / 3.0;
+        sf_whole += textureSampleLevel(tex{0}, tex{0}_samp, place, 16.0).rgb;
+    }}
+    let sf_is_bare = sf_whole.r - sf_whole.b < 0.27 * max(sf_whole.r, max(sf_whole.g, sf_whole.b));)",
+                                   surface.map);
+    }
+    fragmentFn += "\n    prev = vec4f(min(prev.rgb, vec3f(1.0)) * relief_light + shine_light, prev.a);";
   }
   if (info.usesPTTexMtx.any()) {
     uniBufAttrs += fmt::format("\n    postmtx: array<mat3x4f, {}>,", MaxPTTexMtx);
@@ -1681,7 +1919,15 @@ std::string build_shader_source(const ShaderConfig& config, DstAlphaMode dstAlph
         normalAttachment);
     fragmentOutputType = "FragmentOutput"sv;
     fragmentReturn = "\n    var out: FragmentOutput;\n    out.color = prev;";
-    if (useNormalTarget) {
+    if (surface.stage >= 0) {
+      // The alpha is 0.6667 for metal without rust. Models of metal have it too, with a normal that
+      // is half as long, and a bit longer where they are of gold
+      fragmentReturn += fmt::format("\n    out.normal = vec4f(flat_nrm * {} + 0.5, {});",
+                                    config.polished ? "select(0.25 + 0.08 * sf_gold, 0.5, sf_is_dull)" : "0.5",
+                                    config.polished ? "select(0.6667, 1.0, sf_is_dull)"
+                                    : config.metal  ? "select(1.0, 0.6667, sf_is_bare)"
+                                                    : "1.0");
+    } else if (useNormalTarget) {
       fragmentReturn +=
           "\n    let nrm_len_sq = dot(in.mv_nrm, in.mv_nrm);"
           "\n    let unit_nrm = select(vec3f(0.0), normalize(in.mv_nrm), nrm_len_sq > 1e-10);"

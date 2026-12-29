@@ -114,6 +114,10 @@ extern "C" {
 /** Sets how subsequent draws are lit. Followed by a u8 of AuroraLightOption flags. */
 #define GX_AURORA_SET_LIGHT_OPTIONS 0x0043
 
+/** Sets how strong AURORA_LIGHT_RELIEF and AURORA_LIGHT_METAL are. Followed by the six f32 of AuroraSurface. */
+#define GX_AURORA_SET_SURFACE 0x004F
+#define GX_AURORA_SET_DULL_BALL 0x006F
+
 /**
  * Asynchronous readback of EFB points.
  *
@@ -211,6 +215,12 @@ typedef enum _AuroraLightOption {
   AURORA_LIGHT_PER_PIXEL = 1 << 0,
   /** Where a TEV stage scales up the light, roll bright colors off towards 1 instead of clamping each component. */
   AURORA_LIGHT_SOFT_HIGHLIGHTS = 1 << 1,
+  /** The first texture of an opaque lit draw gives its surface depth: what is dark lies lower. See AuroraSetSurface. */
+  AURORA_LIGHT_RELIEF = 1 << 2,
+  /** Such surfaces shine like metal, unless the texture is of rust. Marks them in the normals: see AuroraSetSurface. */
+  AURORA_LIGHT_METAL = 1 << 3,
+  /** The model is of polished metal. Marks it in the normals: see AuroraSetSurface. */
+  AURORA_LIGHT_POLISHED = 1 << 4,
 } AuroraLightOption;
 
 /**
@@ -218,12 +228,32 @@ typedef enum _AuroraLightOption {
  */
 void AuroraSetLightOptions(u8 options);
 
+/** The strengths are from 0 to 1. */
+typedef struct AuroraSurface {
+  f32 up[3]; /**< Which way is up in view space: walls get half of the depth */
+  f32 depth; /**< How far the dark parts of the texture seem to lie below the bright ones (parallax) */
+  f32 shade; /**< How dark the shadows in that depth are */
+  f32 shine; /**< How bright the highlights on metal are */
+} AuroraSurface;
+
 /**
- * Tells which AuroraLightOption flags draws of models and of scenery are going to use. In the background, compiles
+ * For all future draws with AURORA_LIGHT_RELIEF or AURORA_LIGHT_METAL. In the normals of
+ * resolve_pass, metal without rust has an alpha of 2/3. AURORA_LIGHT_POLISHED has it too, with normals that are half as
+ * long, and two thirds as long on gold.
+ */
+void AuroraSetSurface(AuroraSurface surface);
+
+/**
+ * For all future draws with AURORA_LIGHT_POLISHED: what is in this ball in view space is no metal. A radius of 0 for none.
+ */
+void AuroraSetDullBall(f32 x, f32 y, f32 z, f32 radius);
+
+/**
+ * Tells which AuroraLightOption flags draws of models, of scenery and of models of metal are going to use. In the background, compiles
  * pipelines with them for all known pipelines that can light one, so that they are ready before their first draw.
  * Compiles nothing for a kind whose flags are 0.
  */
-void AuroraPrecompileLightOptions(u8 models, u8 scenery);
+void AuroraPrecompileLightOptions(u8 models, u8 scenery, u8 metalModels);
 
 /**
  * Sets the actual render viewport in native framebuffer coordinates.

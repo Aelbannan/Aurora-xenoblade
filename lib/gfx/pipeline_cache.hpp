@@ -42,6 +42,7 @@ struct alignas(4) LightOptions {
   uint8_t models = 0;
   uint8_t scenery = 0;
   uint8_t metalModels = 0; // for all models, as nothing tells which are of metal
+  uint8_t metalScenery = 0;
   bool operator==(const LightOptions&) const = default;
 };
 // Any thread; takes effect with the next frame.

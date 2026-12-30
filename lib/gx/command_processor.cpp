@@ -735,7 +735,7 @@ void handle_aurora(ByteReader& reader) noexcept {
     for (size_t i = 0; i < 4; ++i) {
       surface.up[i] = reader.read<f32>();
     }
-    for (size_t i = 0; i < 2; ++i) {
+    for (size_t i = 0; i < 3; ++i) {
       surface.strength[i] = reader.read<f32>();
     }
     g_gxState.dirty |= DirtyUniform;

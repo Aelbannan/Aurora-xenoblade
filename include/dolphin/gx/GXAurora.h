@@ -219,10 +219,15 @@ typedef enum _AuroraLightOption {
   AURORA_LIGHT_SOFT_HIGHLIGHTS = 1 << 1,
   /** The first texture of an opaque lit draw gives its surface depth: what is dark lies lower. See AuroraSetSurface. */
   AURORA_LIGHT_RELIEF = 1 << 2,
-  /** Such surfaces shine like metal, unless the texture is of rust. Marks them in the normals: see AuroraSetSurface. */
+  /** Such surfaces shine like metal. Marks them in the normals: see AuroraSetSurface. */
   AURORA_LIGHT_METAL = 1 << 3,
   /** The model is of polished metal. Marks it in the normals: see AuroraSetSurface. */
   AURORA_LIGHT_POLISHED = 1 << 4,
+  /**
+   * The draw has lines on which light runs along: one TEV stage blends the light over the surface by a mask. That
+   * light is brighter then. In the normals of resolve_pass it has its color in their place, and an alpha of 1/3. Does nothing for draws without such a stage.
+   */
+  AURORA_LIGHT_GLOWING_LINES = 1 << 5,
 } AuroraLightOption;
 
 /**
@@ -236,6 +241,7 @@ typedef struct AuroraSurface {
   f32 depth; /**< How far the dark parts of the texture seem to lie below the bright ones (parallax) */
   f32 shade; /**< How dark the shadows in that depth are */
   f32 shine; /**< How bright the highlights on metal are */
+  f32 lines; /**< How bright the light on glowing lines is */
 } AuroraSurface;
 
 /**
@@ -245,8 +251,8 @@ typedef struct AuroraSurface {
 void AuroraSetTextureVariant(u8 variant);
 
 /**
- * For all future draws with AURORA_LIGHT_RELIEF or AURORA_LIGHT_METAL. In the normals of
- * resolve_pass, metal without rust has an alpha of 2/3. AURORA_LIGHT_POLISHED has it too, with normals that are half as
+ * For all future draws with AURORA_LIGHT_RELIEF, _METAL, _POLISHED or _GLOWING_LINES. In the normals of
+ * resolve_pass, metal has an alpha of 2/3. AURORA_LIGHT_POLISHED has it too, with normals that are half as
  * long, and two thirds as long on gold.
  */
 void AuroraSetSurface(AuroraSurface surface);
@@ -257,11 +263,11 @@ void AuroraSetSurface(AuroraSurface surface);
 void AuroraSetDullBall(f32 x, f32 y, f32 z, f32 radius);
 
 /**
- * Tells which AuroraLightOption flags draws of models, of scenery and of models of metal are going to use. In the background, compiles
+ * Tells which AuroraLightOption flags draws of models, of scenery and of those of metal are going to use. In the background, compiles
  * pipelines with them for all known pipelines that can light one, so that they are ready before their first draw.
  * Compiles nothing for a kind whose flags are 0.
  */
-void AuroraPrecompileLightOptions(u8 models, u8 scenery, u8 metalModels);
+void AuroraPrecompileLightOptions(u8 models, u8 scenery, u8 metalModels, u8 metalScenery);
 
 /**
  * Sets the actual render viewport in native framebuffer coordinates.

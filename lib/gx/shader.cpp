@@ -1037,7 +1037,8 @@ std::string surface_shine_func(const ShaderConfig& config, const SurfaceTexture&
         let brightest = max(color.r, max(color.g, color.b));
         let is_cold = smoothstep(0.05, 0.3, (color.b - color.r) / max(brightest, 0.001));
         let warm = mix(color, brightest * vec3f(0.85, 0.62, 0.32), is_cold * sf_gold);
-        shine_light += warm * lit * mix(gold, vec3f(black), sf_dark);)";
+        // By day a bit less, or it would be too bright
+        shine_light += warm * lit * mix(gold * mix(0.7, 1.0, is_cold), vec3f(black), sf_dark);)";
     after = R"(
     let sf_is_dull = distance(in.surface_pos, ubuf.surface_dull_ball.xyz) < ubuf.surface_dull_ball.w;
     // Gold must not burn out to white
@@ -1045,9 +1046,8 @@ std::string surface_shine_func(const ShaderConfig& config, const SurfaceTexture&
     shine_light *= select(ubuf.surface_strength.y * sf_metal, 0.0, sf_is_dull);)";
   } else {
     before = R"(
-    // Rust and paint are duller than bare metal
-    let sf_gloss = 1.76 * ubuf.surface_strength.y * (0.35 + 0.65 * smoothstep(0.02, 0.5, dot(sf_color, vec3f(0.3, 0.6, 0.1)))) *
-                   (1.0 - 0.75 * smoothstep(0.2, 0.7, sf_hue));)";
+    // Dirt is duller than bare metal
+    let sf_gloss = 1.76 * ubuf.surface_strength.y * (0.35 + 0.65 * smoothstep(0.02, 0.5, dot(sf_color, vec3f(0.3, 0.6, 0.1))));)";
     ofLight = "\n        shine_light += color * (sf_gloss * lit * pow(mirrored, 110.0));";
     after = "\n    shine_light *= sf_tint / (1.0 + 1.2 * max(shine_light.r, max(shine_light.g, shine_light.b)));";
   }
@@ -1286,6 +1286,8 @@ std::string build_shader_source(const ShaderConfig& config, DstAlphaMode dstAlph
   static std::array regName{"prev"sv, "tevreg0"sv, "tevreg1"sv, "tevreg2"sv};
   std::array<bool, MaxTevRegs> colorNormalized{};
   std::array<bool, MaxTevRegs> alphaNormalized{};
+  // Without lights there are no uniforms for it
+  const int linesStage = config.glowingLines && info.usesSurface ? find_glowing_lines(config) : -1;
   for (u32 idx = 0; idx < config.tevStageCount; ++idx) {
     const auto& stage = config.tevStages[idx];
     const auto color_arg = [&](GXTevColorArg arg) {
@@ -1303,6 +1305,10 @@ std::string build_shader_source(const ShaderConfig& config, DstAlphaMode dstAlph
                                 color_arg(stage.colorPass.a), color_arg(stage.colorPass.b));
     }
     {
+      if (static_cast<int>(idx) == linesStage) {
+        fragmentFn += fmt::format("\n    let line_mask = {}.r;\n    let line_pulse = {};",
+                                  color_arg(stage.colorPass.c), color_arg(stage.colorPass.b));
+      }
       std::string_view outReg = regName[stage.colorOp.outReg];
       std::string op = tev_color_op(stage.colorOp.op, tev_bias(stage.colorOp.bias), tev_scale(stage.colorOp.scale),
                                     stage.colorOp.clamp, color_arg(stage.colorPass.a), color_arg(stage.colorPass.b),
@@ -1779,18 +1785,16 @@ std::string build_shader_source(const ShaderConfig& config, DstAlphaMode dstAlph
     vtxOutAttrs += fmt::format("\n    @location({}) surface_nrm: vec3f,", vtxOutIdx++);
     vtxXfrAttrs += "\n    out.surface_pos = mv_pos;\n    out.surface_nrm = mv_nrm;";
     fragmentFnPre += surface_shine_func(config, surface);
-    if (config.metal) {
-      // Of the whole texture: bare spots in the rust would shine like puddles. Rust has much more red than blue
-      fragmentFnPre += fmt::format(R"(
-    var sf_whole = vec3f(0.0);
-    for (var i = 0; i < 9; i++) {{
-        let place = (vec2f(f32(i % 3), f32(i / 3)) + 0.5) / 3.0;
-        sf_whole += textureSampleLevel(tex{0}, tex{0}_samp, place, 16.0).rgb;
-    }}
-    let sf_is_bare = sf_whole.r - sf_whole.b < 0.27 * max(sf_whole.r, max(sf_whole.g, sf_whole.b));)",
-                                   surface.map);
-    }
     fragmentFn += "\n    prev = vec4f(min(prev.rgb, vec3f(1.0)) * relief_light + shine_light, prev.a);";
+  }
+  if (linesStage >= 0) {
+    // Only the light that runs along: between its pulses the line stays as it is, almost black
+    fragmentFn += R"(
+    let line_most = max(line_pulse.r, max(line_pulse.g, line_pulse.b));
+    let line_moving = line_mask * smoothstep(0.15, 0.6, line_most);
+    // Brighter, but in a stronger color: its middle must not turn white
+    let line_light = pow(max(line_pulse, vec3f(0.0)) / max(line_most, 0.001), vec3f(1.6)) * min(line_most * 1.7, 1.0);
+    prev = vec4f(mix(prev.rgb, line_light, line_moving * ubuf.surface_strength.z), prev.a);)";
   }
   if (info.usesPTTexMtx.any()) {
     uniBufAttrs += fmt::format("\n    postmtx: array<mat3x4f, {}>,", MaxPTTexMtx);
@@ -1920,12 +1924,12 @@ std::string build_shader_source(const ShaderConfig& config, DstAlphaMode dstAlph
     fragmentOutputType = "FragmentOutput"sv;
     fragmentReturn = "\n    var out: FragmentOutput;\n    out.color = prev;";
     if (surface.stage >= 0) {
-      // The alpha is 0.6667 for metal without rust. Models of metal have it too, with a normal that
+      // The alpha is 0.6667 for metal. Models of metal have it too, with a normal that
       // is half as long, and a bit longer where they are of gold
       fragmentReturn += fmt::format("\n    out.normal = vec4f(flat_nrm * {} + 0.5, {});",
                                     config.polished ? "select(0.25 + 0.08 * sf_gold, 0.5, sf_is_dull)" : "0.5",
                                     config.polished ? "select(0.6667, 1.0, sf_is_dull)"
-                                    : config.metal  ? "select(1.0, 0.6667, sf_is_bare)"
+                                    : config.metal  ? "0.6667"
                                                     : "1.0");
     } else if (useNormalTarget) {
       fragmentReturn +=
@@ -1934,6 +1938,11 @@ std::string build_shader_source(const ShaderConfig& config, DstAlphaMode dstAlph
           "\n    out.normal = vec4f(unit_nrm * 0.5 + 0.5, select(0.0, 1.0, nrm_len_sq > 1e-10));";
     } else {
       fragmentReturn += "\n    out.normal = vec4f(0.5, 0.5, 0.5, 0.0);";
+    }
+    if (linesStage >= 0) {
+      // Its glow fades in the fog too
+      fragmentReturn += fmt::format("\n    if (line_moving > 0.1) {{ out.normal = vec4f(line_light * line_moving{}, 0.3333); }}",
+                                    info.usesFog ? " * (1.0 - clamp(fogZ, 0.0, 1.0))" : "");
     }
     fragmentReturn += "\n    return out;";
   }

@@ -308,7 +308,7 @@ inline bool operator!=(const AttrArray& lhs, const AttrArray& rhs) { return !(lh
 // See AuroraSurface. As the shaders have it
 struct SurfaceStrength {
   Vec4<float> up{0.f, 1.f, 0.f, 0.f}; // and the depth
-  Vec4<float> strength{0.f, 0.f, 0.f, 0.f}; // shade, shine
+  Vec4<float> strength{0.f, 0.f, 0.f, 0.f}; // shade, shine, lines
   Vec4<float> dullBall{0.f, 0.f, 0.f, 0.f}; // and its radius
 };
 
@@ -522,7 +522,8 @@ struct ShaderConfig {
   u8 relief : 1 = 0;
   u8 metal : 1 = 0;
   u8 polished : 1 = 0;
-  u8 pad2 : 5 = 0;
+  u8 glowingLines : 1 = 0; // these may be half-transparent
+  u8 pad2 : 4 = 0;
   std::array<AttrConfig, MaxVtxAttr> attrs;
   std::array<TevSwap, MaxTevSwap> tevSwapTable;
   std::array<TevStage, MaxTevStages> tevStages;

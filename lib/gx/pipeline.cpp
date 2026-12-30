@@ -45,6 +45,8 @@ PipelineConfig with_light_options(const PipelineConfig& config, u8 options) {
   result.shaderConfig.relief = isOpaque && (options & AURORA_LIGHT_RELIEF) != 0;
   result.shaderConfig.metal = isOpaque && (options & AURORA_LIGHT_METAL) != 0;
   result.shaderConfig.polished = config.blendMode == GX_BM_NONE && (options & AURORA_LIGHT_POLISHED) != 0;
+  result.shaderConfig.glowingLines =
+      (options & AURORA_LIGHT_GLOWING_LINES) != 0 && find_glowing_lines(config.shaderConfig) >= 0;
   return result;
 }
 

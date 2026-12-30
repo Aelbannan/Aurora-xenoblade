@@ -1,4 +1,5 @@
 #include "gx.hpp"
+#include "shader_info.hpp"
 
 #include "pipeline.hpp"
 #include "texture.hpp"
@@ -475,6 +476,8 @@ void populate_pipeline_config(PipelineConfig& config, GXPrimitive primitive, GXV
     config.shaderConfig.pixelLighting = (g_gxState.lightOptions & AURORA_LIGHT_PER_PIXEL) != 0 &&
                                         std::ranges::any_of(config.shaderConfig.colorChannels, varies);
     config.shaderConfig.softHighlights = (g_gxState.lightOptions & AURORA_LIGHT_SOFT_HIGHLIGHTS) != 0;
+    config.shaderConfig.glowingLines = (g_gxState.lightOptions & AURORA_LIGHT_GLOWING_LINES) != 0 &&
+                                       find_glowing_lines(config.shaderConfig) >= 0;
     if (config.shaderConfig.colorChannels[0].lightingEnabled && g_gxState.blendMode == GX_BM_NONE) {
       // Not on what the texture cuts out: grass and leaves
       config.shaderConfig.relief = !g_gxState.alphaCompare && (g_gxState.lightOptions & AURORA_LIGHT_RELIEF) != 0;

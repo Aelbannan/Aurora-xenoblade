@@ -75,6 +75,7 @@ void AuroraSetSurface(AuroraSurface surface) {
   GX_WRITE_F32(surface.depth);
   GX_WRITE_F32(surface.shade);
   GX_WRITE_F32(surface.shine);
+  GX_WRITE_F32(surface.lines);
 }
 
 void AuroraSetDullBall(f32 x, f32 y, f32 z, f32 radius) {
@@ -85,8 +86,9 @@ void AuroraSetDullBall(f32 x, f32 y, f32 z, f32 radius) {
   GX_WRITE_F32(radius);
 }
 
-void AuroraPrecompileLightOptions(u8 models, u8 scenery, u8 metalModels) {
-  aurora::gfx::set_precompiled_light_options({.models = models, .scenery = scenery, .metalModels = metalModels});
+void AuroraPrecompileLightOptions(u8 models, u8 scenery, u8 metalModels, u8 metalScenery) {
+  aurora::gfx::set_precompiled_light_options(
+      {.models = models, .scenery = scenery, .metalModels = metalModels, .metalScenery = metalScenery});
 }
 
 void GXSetViewportRender(f32 left, f32 top, f32 wd, f32 ht, f32 nearz, f32 farz) {

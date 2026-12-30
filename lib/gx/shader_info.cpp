@@ -1,5 +1,7 @@
 #include "shader_info.hpp"
 
+#include <algorithm>
+
 #include "../gfx/recording.hpp"
 
 #include <atomic>
@@ -229,6 +231,30 @@ u32 line_texcoord_mask() noexcept {
 }
 } // namespace
 
+int find_glowing_lines(const ShaderConfig& config) {
+  const auto isRegister = [](GXTevColorArg arg) { return arg == GX_CC_C0 || arg == GX_CC_C1 || arg == GX_CC_C2; };
+  for (u32 i = 0; i < config.tevStageCount; ++i) {
+    // The surface, the light and the mask between them
+    const auto& stage = config.tevStages[i];
+    if (stage.colorPass.c != GX_CC_TEXA || stage.colorPass.d != GX_CC_ZERO || stage.texMapId >= GX_MAX_TEXMAP ||
+        !isRegister(stage.colorPass.a) || !isRegister(stage.colorPass.b)) {
+      continue;
+    }
+    for (u32 k = i; k-- > 0;) {
+      const auto& light = config.tevStages[k];
+      if (light.colorOp.outReg != GX_TEVREG0 + (stage.colorPass.b - GX_CC_C0) / 2) {
+        continue;
+      }
+      const auto args = std::minmax(light.colorPass.b, light.colorPass.c);
+      if (light.texMapId < GX_MAX_TEXMAP && args.first == GX_CC_TEXC && args.second == GX_CC_KONST) {
+        return static_cast<int>(i);
+      }
+      break;
+    }
+  }
+  return -1;
+}
+
 ShaderInfo build_shader_info(const ShaderConfig& config) noexcept {
   ZoneScoped;
 
@@ -351,7 +377,7 @@ ShaderInfo build_shader_info(const ShaderConfig& config) noexcept {
   if (info.lightingEnabled) {
     // Lights + light state for all channels
     info.uniformSize += 16 + sizeof(Light) * GX::MaxLights;
-    if (config.relief || config.metal || config.polished) {
+    if (config.relief || config.metal || config.polished || config.glowingLines) {
       info.usesSurface = true;
       info.uniformSize += sizeof(SurfaceStrength);
     }

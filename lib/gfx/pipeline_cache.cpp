@@ -1154,6 +1154,10 @@ PipelineRef find_pipeline(const rmlui::PipelineConfig& config) {
 void rebuild_pipeline_cache() {
   ZoneScoped;
   const auto scene = scene_render_target_layout();
+  if (g_config.skipPipelineWarmup) {
+    g_pipelineLayoutKey = scene.key;
+    return;
+  }
   auto offscreen = scene;
   offscreen.colorAttachmentCount = 1;
   offscreen.sampleCount = 1;
@@ -1225,7 +1229,7 @@ static void update_precompiled_light_options() {
   const LightOptions options = g_wantedLightOptions;
   if (options != g_precompiledLightOptions) {
     g_precompiledLightOptions = options;
-    if (options != LightOptions{}) {
+    if (options != LightOptions{} && !g_config.skipPipelineWarmup) {
       precompile_light_options(options);
     }
   }
@@ -1258,7 +1262,8 @@ void initialize_pipeline_cache() {
   rebuild_pipeline_cache();
   // Before the cache is pruned, which deletes what has not been used by then
   update_precompiled_light_options();
-  if (!g_pipelineCacheBroken && loadedCount > 0) {
+  // Without the warmup it would delete nearly everything
+  if (!g_pipelineCacheBroken && loadedCount > 0 && !g_config.skipPipelineWarmup) {
     g_gpuCachePrunePending = true;
   }
 

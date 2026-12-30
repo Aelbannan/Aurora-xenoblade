@@ -152,6 +152,11 @@ typedef struct {
   bool allowTextureDumps;
   bool allowCpuAdapter;
   /*
+   * Compile a pipeline only once something is drawn with it, instead of all that were ever used at the start.
+   * For short runs such as tests. Nothing is deleted from the caches then, as most of it was not used.
+   */
+  bool skipPipelineWarmup;
+  /*
    * Emulate GXCopyDisp with a persistent XFB texture.
    * If false, the EFB contents at aurora_end_frame are presented.
    */

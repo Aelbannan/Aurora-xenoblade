@@ -296,6 +296,22 @@ std::optional<Command> Reader::next() {
   }
 }
 
+void append_curved(std::vector<u8>& out, GXVtxFmt fmt, const u8* vertices, u32 size, const AuroraCurve* curves, u32 count,
+                   const AuroraCurveMove* moves, u32 moveCount) {
+  out.push_back(GX_AURORA);
+  push_be16(out, GX_AURORA_DRAW_CURVED);
+  out.push_back(static_cast<u8>(GX_TRIANGLES) | static_cast<u8>(fmt));
+  push_be32(out, count);
+  push_be32(out, moveCount);
+  out.insert(out.end(), vertices, vertices + size);
+  for (u32 i = moveCount; i > 0; --i) {
+    const auto* move = reinterpret_cast<const u8*>(&moves[i - 1]);
+    out.insert(out.end(), move, move + sizeof(AuroraCurveMove));
+  }
+  const auto* curveData = reinterpret_cast<const u8*>(curves);
+  out.insert(out.end(), curveData, curveData + count * sizeof(AuroraCurve));
+}
+
 std::optional<std::vector<u8>> optimize(const u8* dl, u32 size, const GXVtxDescList* desc, const VtxFmtLists* fmts) {
   Reader reader{dl, size, desc, fmts};
   std::vector<u8> out;

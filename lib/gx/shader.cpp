@@ -7,6 +7,7 @@
 #include "gx_fmt.hpp"
 #include "shader_info.hpp"
 
+#include <functional>
 #include <dolphin/gx/GXEnum.h>
 
 #include <absl/container/flat_hash_set.h>
@@ -790,6 +791,139 @@ constexpr std::string_view nbt_slice_local(NbtSlice slice) noexcept {
   return slice == NbtSlice::B ? "in_binrm" : "in_tangent";
 }
 
+// Attributes between the corners cv_v0 to cv_v2 of a triangle
+std::string blend_corners(const std::function<std::string(std::string_view)>& load) {
+  return fmt::format("({}) * cv_at.x + ({}) * cv_at.y + ({}) * cv_at.z", load("cv_v0"), load("cv_v1"), load("cv_v2"));
+}
+
+// For GX_AURORA_DRAW_CURVED: which point of which triangle the vertex is, and everything that it has there
+std::string curved_attrs(const ShaderConfig& config) {
+  std::string out = R"(
+    let cv_steps = (imm.curves >> 28u) + 1u;
+    let cv_triangle = vidx / (3u * cv_steps * cv_steps);
+    let cv_at = curve_point(vidx % (3u * cv_steps * cv_steps), cv_steps);
+    let cv_v0 = cv_triangle * 3u;
+    let cv_v1 = cv_v0 + 1u;
+    let cv_v2 = cv_v0 + 2u;
+    let cv_data = (imm.curves & 0xFFFFFFFu) + cv_triangle * 10u;)";
+  for (int i = 0; i < 3; ++i) {
+    const auto vidx = fmt::format("cv_v{}", i);
+    out += fmt::format("\n    let cv_m{0} = {1};\n    let cv_l{0} = {2};"
+                       "\n    let cv_p{0} = vec4f(cv_l{0} + curve_move(cv_data, {0}u), 1.0) * ubuf.postex_mtx[cv_m{0}];",
+                       i, attr_load(config, GX_VA_PNMTXIDX, vidx), attr_load(config, GX_VA_POS, vidx));
+  }
+  constexpr std::array<int, 6> Corners{0, 1, 1, 2, 2, 0}; // of the handles, see AuroraCurve
+  for (int i = 0; i < 6; ++i) {
+    out += fmt::format("\n    let cv_h{0} = vec4f(cv_l{1} + curve_handle(cv_data, {0}u), 1.0) * ubuf.postex_mtx[cv_m{1}];", i,
+                       Corners[i]);
+  }
+  out += "\n    let mv_pos = curve_position(cv_at, vbuf[cv_data + 9u], cv_p0, cv_p1, cv_p2, cv_h0, cv_h1, cv_h2, cv_h3, "
+         "cv_h4, cv_h5);";
+  if (config.attrs[GX_VA_NRM].attrType == GX_NONE) {
+    out += "\n    let curved_nrm = vec4f(1.0, 0.0, 0.0, 0.0) * ubuf.nrm_mtx[cv_m0];";
+  } else {
+    for (int i = 0; i < 3; ++i) {
+      out += fmt::format("\n    let cv_n{0} = curve_unit(vec4f({1}, 0.0) * ubuf.nrm_mtx[cv_m{0}]);", i,
+                         attr_load(config, GX_VA_NRM, fmt::format("cv_v{}", i)));
+    }
+    out += "\n    let curved_nrm = cv_n0 * cv_at.x + cv_n1 * cv_at.y + cv_n2 * cv_at.z;";
+  }
+  if (config.attrs[GX_VA_PNMTXIDX].attrType != GX_NONE) {
+    out += "\n    let in_pnmtxidx = cv_m0;"; // only for bump maps
+  }
+  for (GXAttr attr = GX_VA_POS; attr <= GX_VA_TEX7; attr = static_cast<GXAttr>(attr + 1)) {
+    if (config.attrs[attr].attrType != GX_NONE) {
+      out += fmt::format("\n    let {} = {};", vtx_attr(config, attr),
+                         blend_corners([&](std::string_view vidx) { return attr_load(config, attr, vidx); }));
+    }
+  }
+  return out;
+}
+
+// Each corner can have a texture matrix of its own, and the coordinates lie between theirs
+std::string curved_texgen(const ShaderConfig& config, int index) {
+  const auto src = config.tcgs[index].src;
+  const bool isTex = src >= GX_TG_TEX0 && src <= GX_TG_TEX7;
+  const auto value = [&](std::string_view vidx) -> std::string {
+    if (isTex || src == GX_TG_POS || src == GX_TG_NRM) {
+      const GXAttr attr = isTex ? GXAttr(GX_VA_TEX0 + (src - GX_TG_TEX0)) : src == GX_TG_POS ? GX_VA_POS : GX_VA_NRM;
+      return fmt::format("vec4f({}, {})", attr_load(config, attr, vidx), isTex ? "1.0, 1.0" : "1.0");
+    }
+    return fmt::format("tc{}", index);
+  };
+  return fmt::format("\n    var tc{}_tmp = {};", index, blend_corners([&](std::string_view vidx) {
+                       return fmt::format("{} * ubuf.postex_mtx[{} / 3u]", value(vidx),
+                                          attr_load(config, GXAttr(GX_VA_TEX0MTXIDX + index), vidx));
+                     }));
+}
+
+// The functions that these call
+constexpr std::string_view CurveFunctions = R"(
+fn curve_unit(v: vec3f) -> vec3f {
+    return select(v, normalize(v), dot(v, v) > 1e-10);
+}
+
+// A triangle is split into rows of small ones, from corner 0 on. Gives the shares of its corners.
+fn curve_point(index: u32, steps: u32) -> vec3f {
+    let part = index / 3u;
+    let corner = index % 3u;
+    var row = u32(sqrt(f32(part) + 0.5));
+    let in_row = part - row * row;
+    var column = in_row / 2u;
+    if ((in_row & 1u) == 0u) {
+        row += u32(corner != 0u);
+        column += u32(corner == 2u);
+    } else {
+        row += u32(corner == 1u);
+        column += u32(corner != 0u);
+    }
+    return vec3f(f32(steps - row), f32(row - column), f32(column)) / f32(steps);
+}
+
+fn curve_half(data: u32, index: u32) -> f32 {
+    return unpack2x16float(vbuf[data + index / 2u])[index % 2u];
+}
+
+fn curve_handle(data: u32, index: u32) -> vec3f {
+    return vec3f(curve_half(data, index * 3u), curve_half(data, index * 3u + 1u), curve_half(data, index * 3u + 2u));
+}
+
+// Where the corner goes, see AuroraCurve. The moves are in front of the curves of the first triangle.
+fn curve_move(data: u32, corner: u32) -> vec3f {
+    let number = (vbuf[data + 9u] >> (3u + 9u * corner)) & 511u;
+    if (number == 0u) { return vec3f(0.0); }
+    return curve_handle((imm.curves & 0xFFFFFFFu) - 2u * number, 0u);
+}
+
+fn curve_bezier(a: vec3f, b: vec3f, c: vec3f, d: vec3f, t: f32, s: f32) -> vec3f {
+    return a * (s * s * s) + b * (3.0 * s * s * t) + c * (3.0 * s * t * t) + d * (t * t * t);
+}
+
+// Always with the points in the same order, whichever triangle asks: otherwise rounding leaves gaps.
+fn curve_edge(reversed: bool, a: vec3f, b: vec3f, c: vec3f, d: vec3f, t: f32, s: f32) -> vec3f {
+    if (reversed) {
+        return curve_bezier(d, c, b, a, s, t);
+    }
+    return curve_bezier(a, b, c, d, t, s);
+}
+
+fn curve_position(at: vec3f, reversed: u32, p0: vec3f, p1: vec3f, p2: vec3f, h0: vec3f, h1: vec3f, h2: vec3f, h3: vec3f,
+                  h4: vec3f, h5: vec3f) -> vec3f {
+    if (at.x == 1.0) { return p0; }
+    if (at.y == 1.0) { return p1; }
+    if (at.z == 1.0) { return p2; }
+    if (at.z == 0.0) { return curve_edge((reversed & 1u) != 0u, p0, h0, h1, p1, at.y, at.x); }
+    if (at.x == 0.0) { return curve_edge((reversed & 2u) != 0u, p1, h2, h3, p2, at.z, at.y); }
+    if (at.y == 0.0) { return curve_edge((reversed & 4u) != 0u, p2, h4, h5, p0, at.x, at.z); }
+    let edges = (h0 + h1 + h2 + h3 + h4 + h5) / 6.0;
+    let middle = edges + (edges - (p0 + p1 + p2) / 3.0) * 0.5;
+    return p0 * (at.x * at.x * at.x) + p1 * (at.y * at.y * at.y) + p2 * (at.z * at.z * at.z) +
+           3.0 * (h0 * (at.x * at.x * at.y) + h1 * (at.x * at.y * at.y) + h2 * (at.y * at.y * at.z) +
+                  h3 * (at.y * at.z * at.z) + h4 * (at.z * at.z * at.x) + h5 * (at.z * at.x * at.x)) +
+           middle * (6.0 * at.x * at.y * at.z);
+}
+)";
+
 constexpr bool is_emboss_texgen(GXTexGenType type) noexcept { return type >= GX_TG_BUMP0 && type <= GX_TG_BUMP7; }
 
 // Where a color channel is evaluated. The fragment stage gets its inputs from varyings.
@@ -1205,7 +1339,10 @@ std::string build_shader_source(const ShaderConfig& config, DstAlphaMode dstAlph
   }
 
   // Load vertex attributes
-  for (GXAttr attr = GX_VA_PNMTXIDX; attr <= GX_VA_TEX7; attr = static_cast<GXAttr>(attr + 1)) {
+  if (config.curved) {
+    vtxXfrAttrsPre += curved_attrs(config);
+  }
+  for (GXAttr attr = GX_VA_PNMTXIDX; !config.curved && attr <= GX_VA_TEX7; attr = static_cast<GXAttr>(attr + 1)) {
     const auto attrType = config.attrs[attr].attrType;
     if (attrType == GX_NONE) {
       continue;
@@ -1225,16 +1362,20 @@ std::string build_shader_source(const ShaderConfig& config, DstAlphaMode dstAlph
     needsBinrm = needsBinrm || config.tcgs[i].src == GX_TG_BINRM || emboss;
     needsTangent = needsTangent || config.tcgs[i].src == GX_TG_TANGENT || emboss;
   }
+  const auto loadSlice = [&](NbtSlice slice) {
+    const auto load = [&](std::string_view vidx) { return attr_load_nbt_slice(config, slice, vidx); };
+    return fmt::format("\n    let {} = {};", nbt_slice_local(slice), config.curved ? blend_corners(load) : load(vidxAttr));
+  };
   if (needsBinrm) {
-    vtxXfrAttrsPre += fmt::format("\n    let {} = {};", nbt_slice_local(NbtSlice::B),
-                                  attr_load_nbt_slice(config, NbtSlice::B, vidxAttr));
+    vtxXfrAttrsPre += loadSlice(NbtSlice::B);
   }
   if (needsTangent) {
-    vtxXfrAttrsPre += fmt::format("\n    let {} = {};", nbt_slice_local(NbtSlice::T),
-                                  attr_load_nbt_slice(config, NbtSlice::T, vidxAttr));
+    vtxXfrAttrsPre += loadSlice(NbtSlice::T);
   }
 
-  if (config.lineMode == 0) {
+  if (config.curved) {
+    vtxXfrAttrsPre += "\n    out.pos = vec4f(mv_pos, 1.0) * ubuf.proj;";
+  } else if (config.lineMode == 0) {
     vtxXfrAttrsPre += fmt::format(
         "\n    let mv_pos = vec4f({}, 1.0) * ubuf.postex_mtx[in_pnmtxidx];"
         "\n    out.pos = vec4f(mv_pos, 1.0) * ubuf.proj;",
@@ -1268,9 +1409,10 @@ std::string build_shader_source(const ShaderConfig& config, DstAlphaMode dstAlph
         "\n    out.pos = vec4f(clip_base.xy + offset_ndc * clip_base.w, clip_base.zw);";
   }
   vtxXfrAttrsPre += fmt::format(
-      "\n    let nrm_tmp = vec4f({}, 0.0) * ubuf.nrm_mtx[in_pnmtxidx];"
+      "\n    let nrm_tmp = {};"
       "\n    let mv_nrm = select(nrm_tmp, normalize(nrm_tmp), dot(nrm_tmp, nrm_tmp) > 1e-10);",
-      vtx_attr(config, GX_VA_NRM));
+      config.curved ? "curved_nrm"s
+                    : fmt::format("vec4f({}, 0.0) * ubuf.nrm_mtx[in_pnmtxidx]", vtx_attr(config, GX_VA_NRM)));
   const bool useNormalTarget = normalAttachment != UINT32_MAX && config.attrs[GX_VA_NRM].attrType != GX_NONE;
   if (useNormalTarget || EnableNormalVisualization) {
     vtxOutAttrs += fmt::format("\n    @location({}) mv_nrm: vec3f,", vtxOutIdx++);
@@ -1496,7 +1638,9 @@ std::string build_shader_source(const ShaderConfig& config, DstAlphaMode dstAlph
     } else
       UNLIKELY FATAL("unhandled tcg src {}", underlying(tcg.src));
     if (tcg.type == GX_TG_MTX2x4 || tcg.type == GX_TG_MTX3x4) {
-      if (info.indexAttr.test(GX_VA_TEX0MTXIDX + i)) {
+      if (config.curved && info.indexAttr.test(GX_VA_TEX0MTXIDX + i)) {
+        vtxXfrAttrs += curved_texgen(config, i);
+      } else if (info.indexAttr.test(GX_VA_TEX0MTXIDX + i)) {
         vtxXfrAttrs += fmt::format("\n    var tc{0}_tmp = tc{0} * ubuf.postex_mtx[in_texmtxidx{0} / 3u];", i);
       } else if (tcg.mtx == GX_IDENTITY) {
         vtxXfrAttrs += fmt::format("\n    var tc{0}_tmp = tc{0}.xyz;", i);
@@ -2291,7 +2435,7 @@ struct Immediate {{
     vtx_start: u32,
     current_pnmtx: u32,
     fog_range_base: u32,
-    _pad: u32,
+    curves: u32,
     array_start0: vec4u,
     array_start1: vec4u,
     array_start2: vec4u,
@@ -2312,7 +2456,7 @@ var<uniform> ubuf: Uniform;{1}
 struct VertexOutput {{
     @builtin(position) pos: vec4f,{2}
 }};
-
+{12}
 @vertex
 fn vs_main(
     @builtin(vertex_index) vidx: u32{3}
@@ -2327,7 +2471,8 @@ fn fs_main(in: VertexOutput) -> {10} {{{6}{5}{11}
 }}
 )""",
                   uniBufAttrs, texBindings, vtxOutAttrs, vtxInAttrs, vtxXfrAttrs, fragmentFn, fragmentFnPre,
-                  vtxXfrAttrsPre, uniformPre, fragmentOutput, fragmentOutputType, fragmentReturn);
+                  vtxXfrAttrsPre, uniformPre, fragmentOutput, fragmentOutputType, fragmentReturn,
+                  config.curved ? CurveFunctions : ""sv);
   if (dstAlphaMode == DstAlphaMode::DualSource) {
     shaderSource.insert(0, "enable dual_source_blending;\n");
   }

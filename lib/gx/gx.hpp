@@ -80,11 +80,12 @@ struct DrawImmediateData {
   u32 vtxStart = 0;
   u32 currentPnMtx = 0;
   u32 fogRangeBase = 0;
-  u32 _pad = 0;
+  u32 curves = 0; // where these begin in words, and above CurveStepsShift the steps
   std::array<u32, MaxIndexAttr> arrayStart{};
 };
 static_assert(std::has_unique_object_representations_v<DrawImmediateData>);
 static_assert(sizeof(DrawImmediateData) == 64);
+constexpr u32 CurveStepsShift = 28;
 
 extern wgpu::BindGroup g_emptyTextureBindGroup;
 
@@ -425,6 +426,7 @@ struct GXState {
   u8 lightOptions = 0; // AuroraLightOption flags
   SurfaceStrength surface;
   u8 textureVariant = 0;
+  u8 curveSteps = 1;
   std::array<gfx::TextureBind, MaxTextures> textures;
   u16 lastVtxSize = 0;
   GXVtxFmt lastVtxFmt = GX_MAX_VTXFMT;
@@ -517,7 +519,8 @@ struct ShaderConfig {
   // Only set when a color channel has lighting enabled
   u8 pixelLighting : 1 = false;
   u8 softHighlights : 1 = false;
-  u8 pad1 : 3 = 0;
+  u8 curved : 1 = false; // GX_AURORA_DRAW_CURVED
+  u8 pad1 : 2 = 0;
   // See AuroraLightOption. Only for opaque surfaces with lighting and a texture
   u8 relief : 1 = 0;
   u8 metal : 1 = 0;

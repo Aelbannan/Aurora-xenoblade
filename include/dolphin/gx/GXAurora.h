@@ -121,6 +121,16 @@ extern "C" {
 #define GX_AURORA_SET_TEXTURE_VARIANT 0x0044
 
 /**
+ * Draws triangles that bulge. Followed by a u8 draw opcode (GX_TRIANGLES | vtxfmt), a u32 triangle count, a u32 count of
+ * moves, the three vertices of each triangle (big-endian, in the current vertex format), the AuroraCurveMoves from the
+ * last to the first, and an AuroraCurve for each triangle (both host-endian).
+ * See aurora::gx::dl::append_curved.
+ */
+#define GX_AURORA_DRAW_CURVED 0x0045
+/** Into how many parts the edges of such triangles are split. Followed by a u8. */
+#define GX_AURORA_SET_CURVE_STEPS 0x0046
+
+/**
  * Asynchronous readback of EFB points.
  *
  * Command format:
@@ -228,6 +238,8 @@ typedef enum _AuroraLightOption {
    * light is brighter then. In the normals of resolve_pass it has its color in their place, and an alpha of 1/3. Does nothing for draws without such a stage.
    */
   AURORA_LIGHT_GLOWING_LINES = 1 << 5,
+  /** Only for AuroraPrecompileLightOptions: the models are drawn with GX_AURORA_DRAW_CURVED. */
+  AURORA_LIGHT_CURVED = 1 << 6,
 } AuroraLightOption;
 
 /**
@@ -249,6 +261,33 @@ typedef struct AuroraSurface {
  * Defaults to 0, the replacements themselves.
  */
 void AuroraSetTextureVariant(u8 variant);
+
+#define AURORA_MAX_CURVE_STEPS 8
+
+/**
+ * How the edges of a triangle bend. Each is a cubic Bezier curve between its corners. Its two inner points are given by
+ * their distance from the next corner, and move with the matrix of that corner. Both triangles at an edge have to give it
+ * the same points, and say the same about its direction; then there is never a gap between them.
+ */
+typedef struct AuroraCurve {
+  u16 handles[6][3]; /**< As half floats: at corner 0 towards 1, 1 to 0, 1 to 2, 2 to 1, 2 to 0, 0 to 2 */
+  /**
+   * Bit n: the edge from corner n to the next one is worked out from its end. And 9 bits from 3 + 9 * n on: which of the
+   * moves corner n has, from 1 on, or 0 if it stays. The handles are still given from where it would be without.
+   */
+  u32 corners;
+} AuroraCurve;
+
+#define AURORA_MAX_CURVE_MOVES 511
+
+/** From where a vertex is to where it ought to be, as half floats. */
+typedef struct AuroraCurveMove {
+  u16 by[3];
+  u16 pad;
+} AuroraCurveMove;
+
+/** For all future GX_AURORA_DRAW_CURVED. With 1 the triangles are flat, and cost no more than others. */
+void AuroraSetCurveSteps(u8 steps);
 
 /**
  * For all future draws with AURORA_LIGHT_RELIEF, _METAL, _POLISHED or _GLOWING_LINES. In the normals of

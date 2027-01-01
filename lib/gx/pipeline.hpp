@@ -16,6 +16,7 @@ struct DrawData {
   uint32_t indexCount;
   uint32_t instanceCount;
   uint32_t dstAlpha;
+  bool mergeable = true;
 };
 
 constexpr uint32_t GXPipelineConfigVersion = 13;

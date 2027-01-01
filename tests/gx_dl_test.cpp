@@ -4,6 +4,7 @@
 #include "dolphin/gx/GXAurora.h"
 #include "gx/pipeline.hpp"
 
+#include <atomic>
 #include <cstring>
 
 using namespace aurora::gx::dl;
@@ -11,6 +12,9 @@ using namespace aurora::gx::dl;
 namespace aurora::gfx {
 extern gx::DrawData g_testLastDraw;
 extern uint32_t g_testDrawCount;
+namespace testing {
+extern std::atomic<bool> frameSkipped;
+}
 } // namespace aurora::gfx
 
 namespace {
@@ -302,6 +306,67 @@ TEST_F(GXFifoTest, DrawIndexed_RoundTripThroughProcessor) {
   EXPECT_EQ(aurora::gfx::g_testLastDraw.vtxCount, 8u);
   EXPECT_EQ(aurora::gfx::g_testLastDraw.indexCount, 12u);
   EXPECT_EQ(aurora::gfx::g_testLastDraw.instanceCount, 1u);
+}
+
+TEST_F(GXFifoTest, CurvedTriangles_SplitIntoSteps) {
+  gxState().vtxDesc[GX_VA_POS] = GX_INDEX8;
+  gxState().vtxDesc[GX_VA_CLR0] = GX_INDEX8;
+  const std::array<u8, 12> vertices{0, 0, 1, 1, 2, 2, 2, 2, 1, 1, 3, 3};
+  const std::array<AuroraCurve, 2> curves{};
+  const std::array<AuroraCurveMove, 3> moves{};
+  std::vector<u8> list;
+  append_curved(list, GX_VTXFMT0, vertices.data(), vertices.size(), curves.data(), curves.size(), moves.data(), moves.size());
+  // What follows has to be read from the right place
+  draw_cmd(list, op(GX_TRIANGLES, GX_VTXFMT0), 3, {0, 0, 1, 1, 2, 2});
+
+  for (const u32 steps : {1u, 4u, 8u}) {
+    AuroraSetCurveSteps(steps);
+    auto commands = flush_and_capture();
+    const std::vector<u8> curvedOnly(list.begin(), list.end() - 9);
+    commands.insert(commands.end(), curvedOnly.begin(), curvedOnly.end());
+    aurora::gfx::g_testDrawCount = 0;
+    decode_fifo(commands);
+    EXPECT_EQ(aurora::gfx::g_testDrawCount, 1u);
+    EXPECT_EQ(aurora::gfx::g_testLastDraw.vtxCount, 2 * 3 * steps * steps);
+    EXPECT_EQ(aurora::gfx::g_testLastDraw.indexCount, 0u);
+    EXPECT_EQ(aurora::gfx::g_testLastDraw.immediateData.curves >> aurora::gx::CurveStepsShift, steps - 1);
+    EXPECT_FALSE(aurora::gfx::g_testLastDraw.mergeable);
+  }
+
+  aurora::gfx::g_testDrawCount = 0;
+  decode_fifo(list);
+  EXPECT_EQ(aurora::gfx::g_testDrawCount, 2u);
+  EXPECT_EQ(aurora::gfx::g_testLastDraw.vtxCount, 3u);
+  EXPECT_EQ(aurora::gfx::g_testLastDraw.immediateData.curves, 0u);
+}
+
+// A frame that is not drawn has no render pass. What follows still has to be read from the right place.
+TEST_F(GXFifoTest, CurvedTriangles_AreNotDrawnInSkippedFrames) {
+  gxState().vtxDesc[GX_VA_POS] = GX_INDEX8;
+  const std::array<u8, 3> vertices{0, 1, 2};
+  const AuroraCurve curve{};
+  const AuroraCurveMove move{};
+  std::vector<u8> list;
+  append_curved(list, GX_VTXFMT0, vertices.data(), vertices.size(), &curve, 1, &move, 1);
+  AuroraSetCurveSteps(5);
+  const auto steps = flush_and_capture();
+  list.insert(list.end(), steps.begin(), steps.end());
+
+  aurora::gfx::g_testDrawCount = 0;
+  aurora::gfx::testing::frameSkipped = true;
+  decode_fifo(list);
+  aurora::gfx::testing::frameSkipped = false;
+  EXPECT_EQ(aurora::gfx::g_testDrawCount, 0u);
+  EXPECT_EQ(gxState().curveSteps, 5);
+}
+
+TEST_F(GXFifoTest, CurvedTriangles_StepsStayInRange) {
+  AuroraSetCurveSteps(0);
+  decode_fifo(flush_and_capture());
+  EXPECT_EQ(gxState().curveSteps, 1);
+  AuroraSetCurveSteps(200);
+  decode_fifo(flush_and_capture());
+  EXPECT_EQ(gxState().curveSteps, AURORA_MAX_CURVE_STEPS);
 }
 
 TEST_F(GXFifoTest, BeginIndexed_RoundTripsThroughProcessor) {

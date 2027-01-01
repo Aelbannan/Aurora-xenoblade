@@ -136,6 +136,7 @@ struct DrawCache {
   uint64_t bindGeneration = 0;
   GXVtxFmt fmt = GX_MAX_VTXFMT;
   u8 lineMode = 0;
+  bool curved = false;
   bool hasPipeline = false;
   gfx::Range uniformRange{};
   gfx::Range fogRange{};
@@ -380,8 +381,9 @@ static u32 calc_vtx_size(GXVtxFmt fmt) noexcept {
   return vtxSize;
 }
 
-static void push_gx_draw(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, gfx::Range vertRange, gfx::Range idxRange,
-                         u32 numIndices) noexcept {
+// `curves` has the steps too, see DrawImmediateData. Without them it is 0.
+static void push_gx_draw(GXPrimitive prim, GXVtxFmt fmt, u32 vtxCount, gfx::Range vertRange, gfx::Range idxRange,
+                         u32 numIndices, u32 curves = 0, bool mergeable = true) noexcept {
   auto& state = g_gxState;
   auto& cache = sDrawCache;
 
@@ -390,7 +392,7 @@ static void push_gx_draw(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, gfx::Rang
     return; // no triangle is drawn
   }
 
-  DrawImmediateData immediates{.vtxStart = vertRange.offset, .currentPnMtx = state.currentPnMtx};
+  DrawImmediateData immediates{.vtxStart = vertRange.offset, .currentPnMtx = state.currentPnMtx, .curves = curves};
   for (int i = GX_VA_POS; i <= GX_VA_TEX7; ++i) {
     if (state.vtxDesc[i] != GX_INDEX8 && state.vtxDesc[i] != GX_INDEX16) {
       continue;
@@ -404,12 +406,13 @@ static void push_gx_draw(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, gfx::Rang
 
   const auto targetLayoutKey = gfx::get_render_target_layout().key;
   const bool pipelineValid = cache.hasPipeline && (state.dirty & DirtyPipeline) == 0 && cache.fmt == fmt &&
-                             cache.lineMode == lineMode && cache.targetLayoutKey == targetLayoutKey;
+                             cache.lineMode == lineMode && cache.curved == (curves != 0) && cache.targetLayoutKey == targetLayoutKey;
   if (!pipelineValid) {
     const bool hadPipeline = cache.hasPipeline;
     const auto prevSampledTextures = cache.shaderInfo.sampledTextures;
     const auto prevSampledIndTextures = cache.shaderInfo.sampledIndTextures;
     populate_pipeline_config(cache.config, prim, fmt);
+    cache.config.shaderConfig.curved = curves != 0;
     cache.shaderInfo = build_shader_info(cache.config.shaderConfig);
 #ifndef NDEBUG
     validate_shader_config(cache.config.shaderConfig, cache.shaderInfo, g_gxState.numTexGens);
@@ -418,6 +421,7 @@ static void push_gx_draw(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, gfx::Rang
     cache.targetLayoutKey = targetLayoutKey;
     cache.fmt = fmt;
     cache.lineMode = lineMode;
+    cache.curved = curves != 0;
     cache.hasPipeline = true;
     state.dirty = (state.dirty & ~DirtyPipeline) | DirtyUniform;
     if (!hadPipeline || prevSampledTextures != cache.shaderInfo.sampledTextures ||
@@ -477,6 +481,7 @@ static void push_gx_draw(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, gfx::Rang
       .indexCount = numIndices,
       .instanceCount = instanceCount,
       .dstAlpha = state.dstAlpha,
+      .mergeable = mergeable,
   });
 }
 
@@ -538,7 +543,7 @@ static void draw_prim(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, ByteReader& 
   const bool cleanState = g_gxState.dirty == 0 && fmt == sDrawCache.lastDrawFmt && sDrawCache.lineMode == 0 &&
                           prim != GX_LINES && prim != GX_LINESTRIP && prim != GX_POINTS;
   auto* lastDraw = cleanState ? gfx::get_last_draw_command<DrawData>() : nullptr;
-  const bool canMerge = lastDraw != nullptr && lastDraw->instanceCount == 1;
+  const bool canMerge = lastDraw != nullptr && lastDraw->instanceCount == 1 && lastDraw->mergeable;
 
   // Push raw vertex data to buffer. Merged draws must remain contiguous with the previous range.
   gfx::Range vertRange = gfx::push_verts(vertexData.data(), vtxCount * vtxSize, canMerge ? 0 : 4);
@@ -855,6 +860,31 @@ void handle_aurora(ByteReader& reader) noexcept {
     if (indexCount != 0) {
       push_gx_draw(prim, fmt, vtxCount, vertRange, idxRange, indexCount);
     }
+  } else if (subCmd == GX_AURORA_DRAW_CURVED) {
+    ZoneScopedN("DRAW_CURVED");
+    const u8 cmd = reader.read<u8>();
+    const u32 count = reader.read<u32>();
+    const u32 movesSize = reader.read<u32>() * sizeof(AuroraCurveMove);
+    const GXVtxFmt fmt = static_cast<GXVtxFmt>(cmd & CP_VAT_MASK);
+    const u32 vtxSize = g_gxState.lastVtxFmt == fmt ? g_gxState.lastVtxSize : calc_vtx_size(fmt);
+    const auto vertexData = reader.take(static_cast<size_t>(count) * 3 * vtxSize);
+    const auto curveData = reader.take(movesSize + static_cast<size_t>(count) * sizeof(AuroraCurve));
+    if (gfx::is_frame_skipped()) {
+      return;
+    }
+    if (count != 0) {
+      const gfx::Range vertRange = gfx::push_verts(vertexData.data(), vertexData.size(), 4);
+      const u32 steps = g_gxState.curveSteps;
+      u32 curves = 0;
+      if (steps > 1) {
+        curves = (gfx::push_verts(curveData.data(), curveData.size(), 4).offset + movesSize) / sizeof(u32);
+        CHECK(curves < 1u << CurveStepsShift, "Curves too far away ({})", curves);
+        curves |= (steps - 1) << CurveStepsShift;
+      }
+      push_gx_draw(GX_TRIANGLES, fmt, count * 3 * steps * steps, vertRange, {}, 0, curves, false);
+    }
+  } else if (subCmd == GX_AURORA_SET_CURVE_STEPS) {
+    g_gxState.curveSteps = std::clamp<u8>(reader.read<u8>(), 1, AURORA_MAX_CURVE_STEPS);
   } else if (subCmd == GX_AURORA_DEBUG_GROUP_PUSH) {
     auto label = reader.read_string();
     if (!gfx::is_frame_skipped()) {

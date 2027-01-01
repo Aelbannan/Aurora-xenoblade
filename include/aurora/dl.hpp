@@ -1,6 +1,7 @@
 #pragma once
 
 #include <dolphin/gx.h>
+#include <dolphin/gx/GXAurora.h>
 
 #include <array>
 #include <optional>
@@ -134,5 +135,11 @@ bool expand_triangles(GXPrimitive prim, u16 vtxCount, F&& f) {
  */
 std::optional<std::vector<u8>> optimize(const u8* dl, u32 size, const GXVtxDescList* desc,
                                         const VtxFmtLists* fmts = nullptr);
+
+/**
+ * Appends a GX_AURORA_DRAW_CURVED command. `vertices` has three for each of the curves. `moves` begins with number 1.
+ */
+void append_curved(std::vector<u8>& out, GXVtxFmt fmt, const u8* vertices, u32 size, const AuroraCurve* curves, u32 count,
+                   const AuroraCurveMove* moves = nullptr, u32 moveCount = 0);
 
 } // namespace aurora::gx::dl

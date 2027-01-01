@@ -67,6 +67,11 @@ void AuroraSetTextureVariant(u8 variant) {
   GX_WRITE_U8(variant);
 }
 
+void AuroraSetCurveSteps(u8 steps) {
+  GX_WRITE_AURORA(GX_AURORA_SET_CURVE_STEPS);
+  GX_WRITE_U8(steps);
+}
+
 void AuroraSetSurface(AuroraSurface surface) {
   GX_WRITE_AURORA(GX_AURORA_SET_SURFACE);
   GX_WRITE_F32(surface.up[0]);

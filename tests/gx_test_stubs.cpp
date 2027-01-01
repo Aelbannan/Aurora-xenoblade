@@ -247,6 +247,10 @@ void begin_offscreen(uint32_t width, uint32_t height) {
 }
 void end_offscreen() { testing::endOffscreenCount.fetch_add(1, std::memory_order_release); }
 bool is_offscreen() noexcept { return false; }
+namespace testing {
+std::atomic<bool> frameSkipped{false};
+}
+bool is_frame_skipped() noexcept { return testing::frameSkipped.load(std::memory_order_acquire); }
 } // namespace aurora::gfx
 
 // --- Readback recording hooks ---

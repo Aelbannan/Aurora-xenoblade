@@ -43,6 +43,10 @@ void aurora_enable_vsync(bool enabled);
 // more than one picture for each refresh of the screen.
 void aurora_enable_present(bool enabled);
 
+// When enabled before aurora_begin_frame(), skips GPU frame acquisition, draw/shader work,
+// and WebGPU submission for that frame while keeping GX state updates intact.
+void aurora_skip_render(bool skip);
+
 #ifdef __cplusplus
 }
 #endif

@@ -41,4 +41,9 @@ void gpu_synchronize();
 void reserve_draw_buffers(uint32_t scale) noexcept;
 void after_present() noexcept;
 float calculate_fps() noexcept;
+void set_skip_render(bool skip) noexcept;
+bool want_skip_render() noexcept;
+bool is_frame_skipped() noexcept;
+void begin_skipped_frame() noexcept;
+void end_skipped_frame() noexcept;
 } // namespace aurora::gfx

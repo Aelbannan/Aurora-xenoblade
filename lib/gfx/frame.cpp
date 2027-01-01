@@ -119,6 +119,8 @@ std::deque<PresentClock::time_point> g_presentTimes;
 std::atomic_bool g_processEventsQueued = false;
 std::atomic_int64_t g_lastPresentNs = 0;
 std::atomic_int64_t g_presentPeriodNs = 0;
+bool g_wantSkipRender = false;
+std::atomic<bool> g_frameSkipped{false};
 std::atomic_int64_t g_cpuFrameTimeNs = 0;
 PresentClock::time_point g_cpuFrameStart;
 constexpr auto FrameStartSafetyMargin = std::chrono::milliseconds{2};
@@ -837,9 +839,17 @@ float calculate_fps() noexcept {
   }
   return static_cast<float>(g_presentTimes.size() - 1) / elapsed;
 }
+void set_skip_render(bool skip) noexcept { g_wantSkipRender = skip; }
+bool want_skip_render() noexcept { return g_wantSkipRender; }
+bool is_frame_skipped() noexcept { return g_frameSkipped.load(std::memory_order_acquire); }
+void begin_skipped_frame() noexcept { g_frameSkipped.store(true, std::memory_order_release); }
+void end_skipped_frame() noexcept {
+  g_frameSkipped.store(false, std::memory_order_release);
+}
 } // namespace aurora::gfx
 
 const AuroraStats* aurora_get_stats() { return &aurora::gfx::detail::resources().stats; }
 void aurora_reserve_draw_buffers(uint32_t scale) { aurora::gfx::reserve_draw_buffers(scale); }
 void aurora_enable_present(bool enabled) { aurora::gfx::detail::enable_present(enabled); }
+void aurora_skip_render(bool skip) { aurora::gfx::set_skip_render(skip); }
 float aurora_get_fps() { return aurora::gfx::calculate_fps(); }

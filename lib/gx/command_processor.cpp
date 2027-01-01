@@ -1,5 +1,6 @@
 #include "command_processor.hpp"
 
+#include "../gfx/frame.hpp"
 #include "../gfx/recording.hpp"
 #include "../internal.hpp"
 #include "dolphin/gd/GDGeometry.h"
@@ -526,6 +527,9 @@ static void draw_prim(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, ByteReader& 
   if (totalVtxBytes > reader.remaining())
     UNLIKELY { handle_draw_overrun(totalVtxBytes, reader); }
   const auto vertexData = reader.take(totalVtxBytes);
+  if (gfx::is_frame_skipped()) {
+    return;
+  }
 
   vtxCount = trunc_vtx_count(prim, vtxCount);
   if (vtxCount == 0)
@@ -771,15 +775,34 @@ void handle_aurora(ByteReader& reader) noexcept {
     const s32 height = reader.read<s32>();
     g_gxState.dispCopySrc = {left, top, width, height};
   } else if (subCmd == GX_AURORA_READBACK_CAPTURE_PEEKS) {
-    readback::handle_capture_peeks(reader);
+    if (!gfx::is_frame_skipped()) {
+      readback::handle_capture_peeks(reader);
+    } else {
+      (void)reader.read<u64>(); // stream
+      (void)reader.read<u64>(); // sequence
+      const u32 count = reader.read<u32>();
+      (void)reader.read<u8>(); // alphaMode
+      (void)reader.take(static_cast<size_t>(count) * (sizeof(u64) + sizeof(u8) + sizeof(u16) * 2));
+    }
   } else if (subCmd == GX_AURORA_READBACK_CAPTURE_COPIES) {
-    readback::handle_capture_copies(reader);
+    if (!gfx::is_frame_skipped()) {
+      readback::handle_capture_copies(reader);
+    } else {
+      (void)reader.read<u64>(); // stream
+      (void)reader.read<u64>(); // sequence
+      const u32 count = reader.read<u32>();
+      (void)reader.take(static_cast<size_t>(count) * (sizeof(u64) + sizeof(u64)));
+    }
   } else if (subCmd == GX_AURORA_BEGIN_OFFSCREEN) {
     const u32 width = reader.read<u32>();
     const u32 height = reader.read<u32>();
-    gfx::begin_offscreen(width, height);
+    if (!gfx::is_frame_skipped()) {
+      gfx::begin_offscreen(width, height);
+    }
   } else if (subCmd == GX_AURORA_END_OFFSCREEN) {
-    gfx::end_offscreen();
+    if (!gfx::is_frame_skipped()) {
+      gfx::end_offscreen();
+    }
   } else if (subCmd == GX_AURORA_DESTROY_TEXOBJ) {
     evict_texture_object(reader.read<u32>());
   } else if (subCmd == GX_AURORA_DESTROY_TLUT) {
@@ -816,7 +839,6 @@ void handle_aurora(ByteReader& reader) noexcept {
     const size_t idxBytes = static_cast<size_t>(indexCount) * sizeof(u16);
     // Index data is always host-endian; push it to the GPU buffer as-is
     const auto indexData = reader.take(idxBytes);
-    const gfx::Range idxRange = gfx::push_indices(indexData.data(), indexData.size(), 4);
     u32 vtxSize;
     if (g_gxState.lastVtxFmt == fmt) {
       vtxSize = g_gxState.lastVtxSize;
@@ -825,18 +847,28 @@ void handle_aurora(ByteReader& reader) noexcept {
     }
     const u32 totalVtxBytes = vtxCount * vtxSize;
     const auto vertexData = reader.take(totalVtxBytes);
+    if (gfx::is_frame_skipped()) {
+      return;
+    }
+    const gfx::Range idxRange = gfx::push_indices(indexData.data(), indexData.size(), 4);
     const gfx::Range vertRange = gfx::push_verts(vertexData.data(), vertexData.size(), 4);
     if (indexCount != 0) {
       push_gx_draw(prim, fmt, vtxCount, vertRange, idxRange, indexCount);
     }
   } else if (subCmd == GX_AURORA_DEBUG_GROUP_PUSH) {
     auto label = reader.read_string();
-    gfx::push_debug_group(std::move(label));
+    if (!gfx::is_frame_skipped()) {
+      gfx::push_debug_group(std::move(label));
+    }
   } else if (subCmd == GX_AURORA_DEBUG_GROUP_POP) {
-    pop_debug_group();
+    if (!gfx::is_frame_skipped()) {
+      pop_debug_group();
+    }
   } else if (subCmd == GX_AURORA_DEBUG_MARKER_INSERT) {
     auto label = reader.read_string();
-    gfx::insert_debug_marker(std::move(label));
+    if (!gfx::is_frame_skipped()) {
+      gfx::insert_debug_marker(std::move(label));
+    }
   } else if (subCmd == GX_AURORA_CLEAR) {
     const auto flags = reader.read<u8>();
     const gfx::ClipRect rect{
@@ -847,7 +879,9 @@ void handle_aurora(ByteReader& reader) noexcept {
     };
     const GXColor color{reader.read<u8>(), reader.read<u8>(), reader.read<u8>(), reader.read<u8>()};
     const auto z = reader.read<u32>();
-    clear_efb(rect, (flags & 0x08) != 0, (flags & 0x01) != 0, (flags & 0x02) != 0, (flags & 0x04) != 0, color, z);
+    if (!gfx::is_frame_skipped()) {
+      clear_efb(rect, (flags & 0x08) != 0, (flags & 0x01) != 0, (flags & 0x02) != 0, (flags & 0x04) != 0, color, z);
+    }
   }
 
   else {

@@ -1,4 +1,5 @@
 #include "gx.hpp"
+#include "../gfx/frame.hpp"
 #include "shader_info.hpp"
 
 #include "pipeline.hpp"
@@ -310,7 +311,9 @@ void set_render_viewport(const gfx::Viewport& viewport) noexcept {
     g_gxState.dirty |= DirtyUniform;
   }
   g_gxState.renderViewport = viewport;
-  gfx::set_viewport(viewport);
+  if (!gfx::is_frame_skipped()) {
+    gfx::set_viewport(viewport);
+  }
 }
 
 void set_logical_scissor(const gfx::ClipRect& scissor) noexcept {
@@ -320,7 +323,9 @@ void set_logical_scissor(const gfx::ClipRect& scissor) noexcept {
 
 void set_render_scissor(const gfx::ClipRect& scissor) noexcept {
   g_gxState.renderScissor = scissor;
-  gfx::set_scissor(scissor);
+  if (!gfx::is_frame_skipped()) {
+    gfx::set_scissor(scissor);
+  }
 }
 
 const gfx::TextureBind& get_texture(GXTexMapID id) noexcept { return g_gxState.textures[static_cast<size_t>(id)]; }

@@ -276,6 +276,12 @@ bool begin_frame() noexcept {
 
   // Apply pending viewport policy before beginning the frame
   gx::update();
+  if (gfx::want_skip_render()) {
+    gfx::begin_skipped_frame();
+    g_imguiFrame = false;
+    gx::fifo::begin_frame();
+    return true;
+  }
   if (!gfx::begin_frame()) {
     return false;
   }
@@ -294,6 +300,12 @@ bool begin_frame() noexcept {
 void end_frame() noexcept {
   ZoneScoped;
 #ifdef AURORA_ENABLE_GX
+  if (gfx::is_frame_skipped()) {
+    gx::fifo::drain();
+    gx::fifo::end_frame();
+    gfx::end_skipped_frame();
+    return;
+  }
   gx::fifo::drain();
   gx::fifo::end_frame();
   gx::texture::end_frame();

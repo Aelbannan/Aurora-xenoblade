@@ -1,4 +1,5 @@
 #include "regs.hpp"
+#include "../gfx/frame.hpp"
 
 #include "gx_fmt.hpp"
 #include "texture.hpp"
@@ -276,6 +277,9 @@ void bp_clear_depth(u8, u32 value) noexcept { g_gxState.clearDepth = reg_get(val
 
 // EFB copy trigger (0x52)
 void bp_efb_copy(u8, u32 value) noexcept {
+  if (gfx::is_frame_skipped()) {
+    return;
+  }
   const bool clear = reg_get(value, 1, 11) != 0;
   if (reg_get(value, 1, 14) != 0) {
     copy_disp(clear);
